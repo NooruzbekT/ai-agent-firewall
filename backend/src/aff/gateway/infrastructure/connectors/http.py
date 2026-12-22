@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -11,6 +12,7 @@ import httpx2
 from aff.shared.jsontypes import JsonObject, JsonValue
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
+_ERROR_CODE = re.compile(r"[a-z0-9_]{1,64}")
 
 
 class UpstreamUnavailableError(Exception):
@@ -33,9 +35,15 @@ class UpstreamResponse:
     @property
     def error_code(self) -> str:
         error = self.body.get("error")
-        if isinstance(error, Mapping) and isinstance(error.get("code"), str):
-            return str(error["code"])
-        return f"http_{self.status}"
+        code = safe_code(error.get("code")) if isinstance(error, Mapping) else None
+        return code or f"http_{self.status}"
+
+
+def safe_code(value: object) -> str | None:
+    """Код цели уходит агенту и в неочищаемый журнал: только короткий идентификатор."""
+    if isinstance(value, str) and _ERROR_CODE.fullmatch(value):
+        return value
+    return None
 
 
 def to_wire(value: JsonValue) -> object:

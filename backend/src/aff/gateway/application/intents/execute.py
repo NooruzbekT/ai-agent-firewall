@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
-from datetime import datetime
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext, ExecuteCommand, ExecuteResult
-from aff.gateway.domain.connectors import ActionSpec, ExecutionOutcome, ExecutionResult
+from aff.gateway.application.operations.outcome import apply_outcome, is_conclusive
+from aff.gateway.application.retry import persist_outcome
+from aff.gateway.domain.connectors import (
+    CONNECTOR_UNAVAILABLE,
+    INVALID_PATH_VALUE,
+    ActionSpec,
+    ExecutionOutcome,
+    ExecutionResult,
+)
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
@@ -29,18 +35,13 @@ from aff.gateway.domain.ports.params_validator import ParamsValidator
 from aff.gateway.domain.ports.system import Clock, IdGenerator
 from aff.gateway.domain.ports.token_signer import TokenSigner
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
-from aff.gateway.domain.value_objects.enums import IntentStatus
+from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from aff.shared.ids import IdPrefix
 from aff.shared.jsontypes import JsonObject
-from aff.shared.logging import get_logger
 
 ENDPOINT = "execute"
-UNAVAILABLE = "connector_unavailable"
 PARAMS_MISMATCH_REASON = "params_mismatch"
-FINISH_DELAYS = (0.2, 1.0, 3.0)
-
-_log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,11 +77,15 @@ class ExecuteIntent:
         result = await self._call_connector(authorized)
         operation = await self._finish(ctx, authorized, result)
 
-        if result.outcome is ExecutionOutcome.FAILED:
+        # По статусу, а не по `result`: пока цель отвечала, сверка могла записать другой итог.
+        if operation.status is OperationStatus.FAILED:
+            error = operation.result.get("error")
             details = {"intent_id": operation.intent_id, "operation_id": operation.id}
-            if result.error == UNAVAILABLE:
+            if error == CONNECTOR_UNAVAILABLE:
                 raise ConnectorUnavailableError(details=details)
-            raise UpstreamError(f"Target system rejected the operation: {result.error}", details)
+            if error == INVALID_PATH_VALUE:
+                raise UpstreamError("Request was not sent: unsafe value in URL path", details)
+            raise UpstreamError(f"Target system rejected the operation: {error}", details)
         return ExecuteResult(operation)
 
     async def _authorize(self, ctx: AgentContext, cmd: ExecuteCommand) -> _Authorized:
@@ -223,26 +228,13 @@ class ExecuteIntent:
     async def _finish(
         self, ctx: AgentContext, authorized: _Authorized, result: ExecutionResult
     ) -> Operation:
-        # Цель уже исполнила запрос: итог нельзя потерять из-за занятой БД. Транзакция
-        # откатывается целиком, поэтому повтор безопасен.
-        for delay in FINISH_DELAYS:
-            try:
-                return await self._record_outcome(ctx, authorized, result)
-            except Exception:
-                _log.warning(
-                    "execute_outcome_retry", operation_id=authorized.operation.id, exc_info=True
-                )
-                await asyncio.sleep(delay)
-        try:
-            return await self._record_outcome(ctx, authorized, result)
-        except Exception:
-            _log.exception(
-                "execute_outcome_lost",
-                operation_id=authorized.operation.id,
-                outcome=str(result.outcome),
-                external_ref=result.external_ref,
-            )
-            raise
+        return await persist_outcome(
+            lambda: self._record_outcome(ctx, authorized, result),
+            "execute_outcome",
+            operation_id=authorized.operation.id,
+            outcome=str(result.outcome),
+            external_ref=result.external_ref,
+        )
 
     async def _record_outcome(
         self, ctx: AgentContext, authorized: _Authorized, result: ExecutionResult
@@ -252,8 +244,15 @@ class ExecuteIntent:
             operation = await uow.operations.get_for_update(authorized.operation.id)
             if intent is None or operation is None:
                 raise RuntimeError("intent or operation disappeared during execution")
+            if operation.status is OperationStatus.UNKNOWN and not is_conclusive(result):
+                # Сверка уже повторяет: отказ шлюзу (в т.ч. idempotency_key_in_use) или
+                # недоступность цели не опровергают повтор, который мог исполниться.
+                return operation
             now = self._clock.now()
-            events = self._apply(intent, operation, result, now)
+            events = apply_outcome(intent, operation, result, now)
+            if not events:
+                # Пока цель отвечала, сверка уже перевела операцию: её итог не трогаем.
+                return operation
             await uow.intents.save(intent)
             await uow.operations.save(operation)
             for event, data in events:
@@ -269,36 +268,3 @@ class ExecuteIntent:
                 )
             await uow.commit()
         return operation
-
-    @staticmethod
-    def _apply(
-        intent: Intent, operation: Operation, result: ExecutionResult, now: datetime
-    ) -> list[tuple[AuditEventType, JsonObject]]:
-        match result.outcome:
-            case ExecutionOutcome.SUCCEEDED:
-                operation.mark_executed(
-                    now,
-                    external_ref=result.external_ref,
-                    result=result.data,
-                    compensation_data=result.compensation_data,
-                )
-                intent.mark_executed(now)
-                return [(AuditEventType.OPERATION_EXECUTED, {"external_ref": result.external_ref})]
-            case ExecutionOutcome.FAILED:
-                operation.mark_failed(now, {"error": result.error, "data": result.data})
-                intent.mark_failed(now)
-                events: list[tuple[AuditEventType, JsonObject]] = [
-                    (AuditEventType.OPERATION_FAILED, {"error": result.error})
-                ]
-                if result.error == UNAVAILABLE:
-                    events.append(
-                        (
-                            AuditEventType.CONNECTOR_UNAVAILABLE,
-                            {"connector": intent.action.connector, "stage": "execute"},
-                        )
-                    )
-                return events
-            case ExecutionOutcome.UNKNOWN:
-                operation.mark_unknown(now)
-                intent.mark_unknown(now)
-                return [(AuditEventType.OPERATION_UNKNOWN, {"error": result.error})]

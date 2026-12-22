@@ -36,6 +36,7 @@ STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.PARAMS_MISMATCH: 409,
     ErrorCode.INVALID_STATE: 409,
     ErrorCode.IRREVERSIBLE: 409,
+    ErrorCode.STATE_CHANGED: 409,
     ErrorCode.CONNECTOR_UNAVAILABLE: 502,
     ErrorCode.UPSTREAM_ERROR: 502,
     ErrorCode.DEMO_MODE_DISABLED: 403,

@@ -40,10 +40,12 @@ class Plug(httpx2.AsyncBaseTransport):
     def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
         self.inner = inner
         self.connected = True
+        self.sent: list[str] = []
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         if not self.connected:
             raise httpx2.ConnectError("connection refused", request=request)
+        self.sent.append(request.method)
         return await self.inner.handle_async_request(request)
 
     async def aclose(self) -> None:

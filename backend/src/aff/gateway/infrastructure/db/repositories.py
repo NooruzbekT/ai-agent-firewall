@@ -213,9 +213,14 @@ class SqlOperationRepository:
             conditions.append(OperationRow.action == flt.action)
         if flt.updated_before is not None:
             conditions.append(OperationRow.updated_at < flt.updated_before)
+        if flt.updated_after is not None:
+            conditions.append(OperationRow.updated_at >= flt.updated_after)
         if cursor is not None:
-            conditions.append(OperationRow.id < cursor)
-        stmt = select(OperationRow.__table__).where(*conditions).order_by(OperationRow.id.desc())
+            conditions.append(
+                OperationRow.id > cursor if flt.oldest_first else OperationRow.id < cursor
+            )
+        order = OperationRow.id.asc() if flt.oldest_first else OperationRow.id.desc()
+        stmt = select(OperationRow.__table__).where(*conditions).order_by(order)
         return await _page(
             self._session, stmt, limit, mappers.operation_from_row, lambda r: r["id"]
         )

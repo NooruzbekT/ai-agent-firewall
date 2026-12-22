@@ -144,12 +144,12 @@ async def test_admin_filters_narrow_the_lists(gateway: Gateway) -> None:
 async def test_every_agent_route_needs_a_key(gateway: Gateway) -> None:
     gateway.client.headers.pop("X-Agent-Key")
     routes = [
-        (method, route.path.replace("{intent_id}", "int_1"))
+        (method, route.path.replace("{intent_id}", "int_1").replace("{operation_id}", "op_1"))
         for route in agent_v1.router.routes
         if isinstance(route, APIRoute)
         for method in route.methods or ()
     ]
-    assert len(routes) == 5
+    assert len(routes) == 6
     for method, path in routes:
         response = await gateway.client.request(method, path, json={})
         assert response.status_code == 401, (method, path)

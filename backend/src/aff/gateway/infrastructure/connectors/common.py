@@ -5,7 +5,13 @@ from collections.abc import Awaitable, Mapping
 from typing import Final
 from urllib.parse import quote
 
-from aff.gateway.domain.connectors import ExecutionOutcome, ExecutionResult
+from aff.gateway.domain.connectors import (
+    CONNECTOR_UNAVAILABLE,
+    STATE_UNVERIFIED,
+    CompensationResult,
+    ExecutionOutcome,
+    ExecutionResult,
+)
 from aff.gateway.domain.errors import ConnectorUnavailableError, UpstreamError
 from aff.gateway.infrastructure.connectors.http import (
     ConnectorHttpClient,
@@ -17,12 +23,13 @@ from aff.shared.jsontypes import JsonObject, JsonValue
 
 IDEMPOTENCY_HEADER: Final = "Idempotency-Key"
 COMPENSATION_HEADER: Final = "X-Compensation"
-UNAVAILABLE: Final = "connector_unavailable"
+UNAVAILABLE: Final = CONNECTOR_UNAVAILABLE
 INDETERMINATE: Final = "upstream_indeterminate"
-INVALID_PATH_VALUE: Final = "invalid_path_value"
 
 # Upstream отказал самому шлюзу: симуляция ничего не говорит о действии.
 GATEWAY_REJECTED: Final = frozenset({401, 403, 429})
+# 409 с этим кодом: запрос с тем же ключом идемпотентности ещё исполняется.
+KEY_IN_USE: Final = "idempotency_key_in_use"
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _UNSAFE_SEGMENT_RE = re.compile(r"[/\\%?#\x00-\x1f\x7f]")
@@ -61,7 +68,8 @@ async def send_write(
     body: JsonValue | None,
     idempotency_key: str,
 ) -> UpstreamResponse | ExecutionResult:
-    """2xx-ответ; иначе исход: недоступен или 4xx — failed, 5xx или неизвестно — unknown."""
+    """2xx-ответ; иначе исход: недоступен или 4xx — failed (отказ шлюзу — с `refused`),
+    5xx или неизвестно — unknown."""
     try:
         response = await client.request(
             method, path, json_body=body, headers={IDEMPOTENCY_HEADER: idempotency_key}
@@ -73,7 +81,10 @@ async def send_write(
     if response.status >= 500:
         return ExecutionResult(ExecutionOutcome.UNKNOWN, error=response.error_code)
     if not response.ok:
-        return ExecutionResult(ExecutionOutcome.FAILED, error=response.error_code)
+        refused = response.status in GATEWAY_REJECTED or (
+            response.status == 409 and response.error_code == KEY_IN_USE
+        )
+        return ExecutionResult(ExecutionOutcome.FAILED, error=response.error_code, refused=refused)
     return response
 
 
@@ -84,7 +95,7 @@ async def send_compensation(
     body: JsonValue | None,
     idempotency_key: str,
 ) -> str | None:
-    """Текст ошибки или None, если upstream принял компенсацию."""
+    """Код ошибки или None, если upstream принял компенсацию."""
     try:
         response = await client.request(
             method,
@@ -95,8 +106,10 @@ async def send_compensation(
                 COMPENSATION_HEADER: "true",
             },
         )
-    except (UpstreamUnavailableError, UpstreamIndeterminateError) as exc:
-        return str(exc) or type(exc).__name__
+    except UpstreamUnavailableError:
+        return UNAVAILABLE
+    except UpstreamIndeterminateError:
+        return INDETERMINATE
     return None if response.ok else response.error_code
 
 
@@ -106,6 +119,16 @@ async def state_or_empty(read: Awaitable[JsonObject]) -> JsonObject:
         return await read
     except (ConnectorUnavailableError, UpstreamError):
         return {}
+
+
+async def state_or_refusal(read: Awaitable[JsonObject]) -> JsonObject | CompensationResult:
+    """Снимок для условной компенсации: не прочитав текущее значение, откат не отправляется."""
+    try:
+        return await read
+    except ConnectorUnavailableError:
+        return CompensationResult(succeeded=False, error=UNAVAILABLE)
+    except UpstreamError:
+        return CompensationResult(succeeded=False, error=STATE_UNVERIFIED)
 
 
 async def check_health(client: ConnectorHttpClient) -> bool:

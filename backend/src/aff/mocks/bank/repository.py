@@ -231,6 +231,11 @@ def reverse_transfer(conn: sqlite3.Connection, transfer_id: str) -> View:
         raise MockError(409, "not_reversible", "A reversal cannot be reversed")
     if row["status"] == "reversed":
         raise MockError(409, "already_reversed", f"Transfer {transfer_id} is already reversed")
+    # Закрытый счёт не участвует в движении денег, в том числе в возврате.
+    for account_id in (row["from_account"], row["to_account"]):
+        account = _open_account(conn, account_id)
+        if isinstance(account, Problem):
+            raise account.error()
     dst = _account_row(conn, row["to_account"])
     if dst is None or dst["balance_cents"] < row["amount_cents"]:
         raise MockError(422, "insufficient_funds", "Destination cannot return the funds")

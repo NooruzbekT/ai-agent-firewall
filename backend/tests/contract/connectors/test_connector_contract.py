@@ -8,10 +8,15 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from aff.gateway.domain.connectors import ActionSpec, ExecutionOutcome
+from aff.gateway.domain.connectors import (
+    CONNECTOR_UNAVAILABLE,
+    INVALID_PATH_VALUE,
+    STATE_CHANGED,
+    ActionSpec,
+    ExecutionOutcome,
+)
 from aff.gateway.domain.errors import ConnectorUnavailableError
 from aff.gateway.domain.ports.connector import DemoControls, ResourceReader, SecurityEventSource
-from aff.gateway.infrastructure.connectors.common import INVALID_PATH_VALUE
 from aff.gateway.infrastructure.connectors.factory import (
     ClosableConnector,
     ConnectorOptions,
@@ -35,6 +40,8 @@ class Case:
     escape_action: str
     escape_field: str
     resource: str
+    # PATCH поверх записанного операцией: только у условной компенсации.
+    later_change: tuple[str, JsonObject] | None = None
 
 
 CASES = {
@@ -63,6 +70,7 @@ CASES = {
         escape_action="delete_customer",
         escape_field="customer_id",
         resource="customers",
+        later_change=("/customers/CUS-1002", {"email": "later@example.test"}),
     ),
 }
 
@@ -268,7 +276,7 @@ class TestExecute:
         assert compensation.before != compensation.after
         assert await state(admin, case) == before
 
-    async def test_compensation_does_not_depend_on_reads(
+    async def test_unconditional_compensation_does_not_depend_on_reads(
         self,
         connector: ClosableConnector,
         make_connector: ConnectorFactory,
@@ -277,6 +285,8 @@ class TestExecute:
         admin: httpx2.AsyncClient,
         case: Case,
     ) -> None:
+        if case.later_change is not None:
+            pytest.skip("compensation is conditional")
         spec = spec_of(manifest, case.write_action)
         before = await state(admin, case)
         result = await connector.execute(spec, case.write_params, "int_1")
@@ -287,6 +297,49 @@ class TestExecute:
         assert compensation.succeeded
         assert compensation.before == compensation.after == {}
         assert await state(admin, case) == before
+
+    async def test_conditional_compensation_is_not_sent_blind(
+        self,
+        connector: ClosableConnector,
+        make_connector: ConnectorFactory,
+        manifest: ConnectorManifest,
+        service: MockService,
+        admin: httpx2.AsyncClient,
+        case: Case,
+    ) -> None:
+        if case.later_change is None:
+            pytest.skip("compensation is unconditional")
+        spec = spec_of(manifest, case.write_action)
+        result = await connector.execute(spec, case.write_params, "int_1")
+        written = await state(admin, case)
+
+        blind = make_connector(transport=ReadsRefused(service.transport()))
+        compensation = await blind.compensate(spec, case.write_params, result)
+
+        assert not compensation.succeeded
+        assert compensation.error == CONNECTOR_UNAVAILABLE
+        assert await state(admin, case) == written
+
+    async def test_compensation_keeps_later_change(
+        self,
+        connector: ClosableConnector,
+        manifest: ConnectorManifest,
+        admin: httpx2.AsyncClient,
+        case: Case,
+    ) -> None:
+        if case.later_change is None:
+            pytest.skip("compensation is unconditional")
+        spec = spec_of(manifest, case.write_action)
+        result = await connector.execute(spec, case.write_params, "int_1")
+        path, body = case.later_change
+        assert (await admin.patch(path, json=body)).is_success
+        changed = await state(admin, case)
+
+        compensation = await connector.compensate(spec, case.write_params, result)
+
+        assert not compensation.succeeded
+        assert compensation.error == STATE_CHANGED
+        assert await state(admin, case) == changed
 
     async def test_same_key_executes_once(
         self,

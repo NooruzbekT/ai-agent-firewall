@@ -173,6 +173,22 @@ async def test_reverse_needs_funds_on_destination(bank_client: httpx2.AsyncClien
     assert (response.status_code, response.json()["error"]["code"]) == (422, "insufficient_funds")
 
 
+@pytest.mark.parametrize("closed", ["ACC-1001", "ACC-1003"], ids=["source", "destination"])
+async def test_reverse_refuses_closed_account(bank_client: httpx2.AsyncClient, closed: str) -> None:
+    transfer_id = (await transfer(bank_client, "100.00", "ACC-1001", "ACC-1003")).json()[
+        "transfer"
+    ]["id"]
+    assert (await bank_client.post(f"/accounts/{closed}/close")).status_code == 200
+    before = (await balance(bank_client, "ACC-1001"), await balance(bank_client, "ACC-1003"))
+
+    response = await bank_client.post(f"/transfers/{transfer_id}/reverse")
+
+    assert (response.status_code, response.json()["error"]["code"]) == (409, "account_closed")
+    assert closed in response.json()["error"]["message"]
+    after = (await balance(bank_client, "ACC-1001"), await balance(bank_client, "ACC-1003"))
+    assert after == before
+
+
 async def test_set_limit_returns_previous(bank_client: httpx2.AsyncClient) -> None:
     dry = await bank_client.put(
         "/accounts/ACC-1001/limit", params={"dry_run": "true"}, json={"limit": "7000"}

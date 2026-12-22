@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from aff.gateway.application.audit import ADMIN_ACTOR
 from aff.gateway.domain.entities.audit_event import AuditEventType
@@ -26,7 +26,12 @@ from aff.gateway.presentation.http.schemas.admin import (
     SummaryView,
 )
 from aff.gateway.presentation.http.schemas.errors import ErrorView
-from aff.gateway.presentation.http.schemas.intents import IntentView, OperationView
+from aff.gateway.presentation.http.schemas.intents import (
+    IntentView,
+    OperationView,
+    ReconcileResponse,
+    RollbackResponse,
+)
 
 Id = Annotated[str, Path(min_length=1, max_length=64)]
 Limit = Annotated[int, Query(ge=1, le=200)]
@@ -90,6 +95,14 @@ async def reject_intent(
     return AdminIntentView(intent=IntentView.of(result.intent))
 
 
+@router.post("/intents/{intent_id}/revoke")
+async def revoke_intent(
+    intent_id: Id, services: AdminServicesDep, request_id: RequestIdDep
+) -> AdminIntentView:
+    result = await services.revoke_intent(intent_id, by=ADMIN_ACTOR, request_id=request_id)
+    return AdminIntentView(intent=IntentView.of(result.intent))
+
+
 @router.get("/operations")
 async def list_operations(
     services: AdminServicesDep,
@@ -104,6 +117,31 @@ async def list_operations(
     return OperationsPage(
         items=[OperationView.of(o) for o in page.items], next_cursor=page.next_cursor
     )
+
+
+@router.post("/operations/{operation_id}/rollback")
+async def rollback_operation(
+    operation_id: Id, services: AdminServicesDep, request_id: RequestIdDep
+) -> RollbackResponse:
+    operation = await services.rollback_operation.for_admin(
+        operation_id, by=ADMIN_ACTOR, request_id=request_id
+    )
+    return RollbackResponse(operation=OperationView.of(operation))
+
+
+@router.post(
+    "/operations/{operation_id}/reconcile",
+    responses={202: {"model": ReconcileResponse, "description": "Outcome still not confirmed"}},
+)
+async def reconcile_operation(
+    operation_id: Id, services: AdminServicesDep, request_id: RequestIdDep, response: Response
+) -> ReconcileResponse:
+    operation = await services.reconcile_operation(
+        operation_id, by=ADMIN_ACTOR, request_id=request_id
+    )
+    if operation.status is OperationStatus.UNKNOWN:
+        response.status_code = status.HTTP_202_ACCEPTED
+    return ReconcileResponse(operation=OperationView.of(operation))
 
 
 @router.get("/audit")

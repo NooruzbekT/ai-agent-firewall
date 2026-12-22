@@ -147,14 +147,18 @@ class _Operations:
     ) -> Page[Operation]:
         items = [
             copy.deepcopy(o)
-            for o in sorted(self._s.operations.values(), key=lambda o: o.id, reverse=True)
+            for o in sorted(
+                self._s.operations.values(), key=lambda o: o.id, reverse=not flt.oldest_first
+            )
             if (not flt.statuses or o.status in flt.statuses)
             and (flt.intent_id is None or o.intent_id == flt.intent_id)
             and (flt.action is None or str(o.action) == flt.action)
             and (flt.updated_before is None or o.updated_at < flt.updated_before)
-            and (cursor is None or o.id < cursor)
+            and (flt.updated_after is None or o.updated_at >= flt.updated_after)
+            and (cursor is None or (o.id > cursor if flt.oldest_first else o.id < cursor))
         ]
-        return Page(tuple(items[:limit]), None)
+        page = tuple(items[:limit])
+        return Page(page, page[-1].id if len(items) > limit else None)
 
     async def count_by_status(self) -> Mapping[OperationStatus, int]:
         return Counter(o.status for o in self._s.operations.values())

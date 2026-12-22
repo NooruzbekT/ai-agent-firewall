@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from aff.gateway.domain.connectors import (
+    INVALID_PATH_VALUE,
+    STATE_CHANGED,
     ActionSpec,
     CompensationResult,
     ExecutionOutcome,
@@ -15,7 +18,6 @@ from aff.gateway.domain.errors import ConnectorUnavailableError, IrreversibleErr
 from aff.gateway.domain.ports.connector import ResourceInfo
 from aff.gateway.infrastructure.connectors.common import (
     GATEWAY_REJECTED,
-    INVALID_PATH_VALUE,
     UNAVAILABLE,
     UnsafePathValueError,
     as_object,
@@ -24,6 +26,7 @@ from aff.gateway.infrastructure.connectors.common import (
     send_compensation,
     send_write,
     state_or_empty,
+    state_or_refusal,
 )
 from aff.gateway.infrastructure.connectors.diff import diff_states
 from aff.gateway.infrastructure.connectors.http import (
@@ -31,6 +34,7 @@ from aff.gateway.infrastructure.connectors.http import (
     UpstreamIndeterminateError,
     UpstreamResponse,
     UpstreamUnavailableError,
+    safe_code,
 )
 from aff.gateway.infrastructure.connectors.manifest import ResourceModel
 from aff.gateway.infrastructure.connectors.mock_system import MockSystemClient
@@ -48,6 +52,13 @@ def _str(params: JsonObject, key: str) -> str:
     if not isinstance(value, str):
         raise UpstreamError(f"parameter {key!r} must be a string")
     return value
+
+
+def _same_amount(current: JsonValue, written: JsonValue) -> bool:
+    try:
+        return Decimal(str(current)) == Decimal(str(written))
+    except (InvalidOperation, ValueError):
+        return False
 
 
 class BankConnector:
@@ -114,14 +125,14 @@ class BankConnector:
 
         before = as_object(response.body.get("before"))
         after = as_object(response.body.get("after"))
-        error = as_object(response.body.get("error")).get("code")
+        error = safe_code(as_object(response.body.get("error")).get("code"))
         return SimulationResult(
             ok=True,
             would_succeed=bool(response.body["would_succeed"]),
             before=before,
             after=after,
             diff=diff_states(before, after),
-            error=error if isinstance(error, str) else None,
+            error=error,
         )
 
     async def execute(
@@ -153,7 +164,21 @@ class BankConnector:
         method, path, body = request
         key = str(execution.compensation_data["idempotency_key"])
 
-        before = await state_or_empty(self.read_state(spec, params))
+        if spec.name.action == "set_daily_limit":
+            # Только если на счёте записанный операцией лимит (или уже возвращённый — повтор
+            # после прерванного отката); иначе откат затёр бы более позднее изменение.
+            state = await state_or_refusal(self.read_state(spec, params))
+            if isinstance(state, CompensationResult):
+                return state
+            data = execution.compensation_data
+            current = as_object(state.get(_str(params, "account"))).get("daily_limit")
+            if not any(
+                _same_amount(current, data.get(k)) for k in ("written_limit", "previous_limit")
+            ):
+                return CompensationResult(succeeded=False, before=state, error=STATE_CHANGED)
+            before = state
+        else:
+            before = await state_or_empty(self.read_state(spec, params))
         error = await send_compensation(self._client, method, path, body, key)
         if error is not None:
             return CompensationResult(succeeded=False, before=before, error=error)
@@ -229,6 +254,7 @@ class BankConnector:
                 return None, {
                     "account": params.get("account"),
                     "previous_limit": body.get("previous_limit"),
+                    "written_limit": as_object(body.get("account")).get("daily_limit"),
                 }
         return None, {}
 
@@ -247,6 +273,8 @@ class BankConnector:
             case "set_daily_limit":
                 account, previous = data.get("account"), data.get("previous_limit")
                 if not isinstance(account, str) or not isinstance(previous, str):
+                    return None
+                if not isinstance(data.get("written_limit"), str):
                     return None
                 return "PUT", f"/accounts/{path_segment(account)}/limit", {"limit": previous}
         return None

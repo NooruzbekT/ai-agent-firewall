@@ -23,6 +23,7 @@ class ErrorCode(StrEnum):
     PARAMS_MISMATCH = "params_mismatch"
     INVALID_STATE = "invalid_state"
     IRREVERSIBLE = "irreversible"
+    STATE_CHANGED = "state_changed"
     CONNECTOR_UNAVAILABLE = "connector_unavailable"
     UPSTREAM_ERROR = "upstream_error"
     DEMO_MODE_DISABLED = "demo_mode_disabled"
@@ -140,6 +141,11 @@ class InvalidStateError(DomainError):
 class IrreversibleError(DomainError):
     code = ErrorCode.IRREVERSIBLE
     default_message = "Action is irreversible and cannot be rolled back"
+
+
+class StateChangedError(DomainError):
+    code = ErrorCode.STATE_CHANGED
+    default_message = "Target state changed after the operation; rollback would overwrite it"
 
 
 class ConnectorUnavailableError(DomainError):

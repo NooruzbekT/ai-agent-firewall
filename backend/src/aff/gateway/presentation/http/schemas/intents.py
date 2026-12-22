@@ -187,3 +187,11 @@ class OperationView(BaseModel):
 
 class ExecuteResponse(BaseModel):
     operation: OperationView
+
+
+class RollbackResponse(BaseModel):
+    operation: OperationView
+
+
+class ReconcileResponse(BaseModel):
+    operation: OperationView

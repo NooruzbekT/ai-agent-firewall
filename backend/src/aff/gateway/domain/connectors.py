@@ -11,6 +11,12 @@ from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
 from aff.gateway.domain.value_objects.preview import DiffItem
 from aff.shared.jsontypes import JsonObject
 
+# Коды ошибок коннектора, от которых зависят решения ядра.
+CONNECTOR_UNAVAILABLE = "connector_unavailable"  # соединение не установлено, запрос не ушёл
+INVALID_PATH_VALUE = "invalid_path_value"  # запрос не отправлен: небезопасное значение пути
+STATE_CHANGED = "state_changed"  # после операции значение изменили: откат его затёр бы
+STATE_UNVERIFIED = "state_unverified"  # текущее состояние не прочитано, откат не отправлен
+
 
 class FieldType(StrEnum):
     STR = "str"
@@ -107,6 +113,9 @@ class ExecutionResult:
     data: JsonObject = field(default_factory=dict)
     compensation_data: JsonObject = field(default_factory=dict)
     error: str | None = None
+    # Цель отказала самому шлюзу (401/403/429, ключ идемпотентности занят), а не действию:
+    # о судьбе более ранней попытки такой ответ ничего не говорит.
+    refused: bool = False
 
 
 @dataclass(frozen=True, slots=True)

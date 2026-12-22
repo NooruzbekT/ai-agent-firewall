@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from aff.gateway.domain.connectors import (
+    INVALID_PATH_VALUE,
+    STATE_CHANGED,
     ActionSpec,
     CompensationResult,
     ExecutionOutcome,
@@ -14,14 +16,15 @@ from aff.gateway.domain.errors import ConnectorUnavailableError, IrreversibleErr
 from aff.gateway.domain.ports.connector import ResourceInfo
 from aff.gateway.infrastructure.connectors.common import (
     GATEWAY_REJECTED,
-    INVALID_PATH_VALUE,
     UNAVAILABLE,
     UnsafePathValueError,
+    as_object,
     check_health,
     fill_path,
     send_compensation,
     send_write,
     state_or_empty,
+    state_or_refusal,
 )
 from aff.gateway.infrastructure.connectors.diff import diff_states
 from aff.gateway.infrastructure.connectors.http import (
@@ -52,6 +55,10 @@ class _SnapshotFailedError(Exception):
 
 def _pick(params: JsonObject, names: Sequence[str]) -> dict[str, JsonValue]:
     return {n: params[n] for n in names if params.get(n) is not None}
+
+
+def _holds(current: JsonObject, fields: Mapping[str, JsonValue]) -> bool:
+    return bool(fields) and all(current.get(k) == v for k, v in fields.items())
 
 
 def _resolve(response: JsonObject, expr: str) -> JsonValue:
@@ -176,7 +183,19 @@ class GenericHttpConnector:
                 return CompensationResult(succeeded=False, error=MISSING_COMPENSATION_DATA)
             body.update(stored)
 
-        before = await state_or_empty(self.read_state(spec, params))
+        merge = self._http(spec).after.merge
+        if merge:
+            # Только если в полях записанное операцией (или уже возвращённое — повтор после
+            # прерванного отката); иначе откат затёр бы более позднее изменение.
+            state = await state_or_refusal(self.read_state(spec, params))
+            if isinstance(state, CompensationResult):
+                return state
+            current = self._unkeyed(self._http(spec), params, state)
+            if not any(_holds(current, fields) for fields in (_pick(params, merge), body)):
+                return CompensationResult(succeeded=False, before=state, error=STATE_CHANGED)
+            before = state
+        else:
+            before = await state_or_empty(self.read_state(spec, params))
         error = await send_compensation(
             self._client,
             compensation.method,
@@ -208,6 +227,12 @@ class GenericHttpConnector:
         if response.status >= 500 or response.status in GATEWAY_REJECTED:
             raise _SnapshotFailedError(f"simulation_{response.error_code}")
         return response
+
+    @staticmethod
+    def _unkeyed(http: HttpActionModel, params: JsonObject, state: JsonObject) -> JsonObject:
+        if http.snapshot.key is None:
+            return state
+        return as_object(state.get(str(params[http.snapshot.key])))
 
     @staticmethod
     def _keyed(http: HttpActionModel, params: JsonObject, state: JsonObject) -> JsonObject:

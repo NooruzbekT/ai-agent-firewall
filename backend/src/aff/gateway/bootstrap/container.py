@@ -27,6 +27,9 @@ from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.expire import ExpireStaleIntents
 from aff.gateway.application.intents.get import GetIntent
 from aff.gateway.application.intents.preview import PreviewIntent
+from aff.gateway.application.intents.revoke import RevokeIntent
+from aff.gateway.application.operations.reconcile import ReconcileOperation, ReconcileOperations
+from aff.gateway.application.operations.rollback import RollbackOperation
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import GatewaySettings
@@ -168,6 +171,32 @@ class Container:
         self.expire_intents = ExpireStaleIntents(
             uow=self.uow, audit=self.audit, notifier=self.notifier, clock=self.clock
         )
+        self.revoke_intent = RevokeIntent(uow=self.uow, audit=self.audit, clock=self.clock)
+        self.rollback_operation = RollbackOperation(
+            uow=self.uow,
+            registry=self.registry,
+            audit=self.audit,
+            notifier=self.notifier,
+            policies=self.policies,
+            clock=self.clock,
+        )
+        self.reconcile_operations = ReconcileOperations(
+            uow=self.uow,
+            registry=self.registry,
+            audit=self.audit,
+            notifier=self.notifier,
+            policies=self.policies,
+            clock=self.clock,
+            stuck_after=timedelta(seconds=settings.reconcile_stuck_after_seconds),
+            max_age=timedelta(seconds=settings.reconcile_max_age_seconds),
+        )
+        self.reconcile_operation = ReconcileOperation(
+            uow=self.uow,
+            registry=self.registry,
+            audit=self.audit,
+            notifier=self.notifier,
+            clock=self.clock,
+        )
 
         self.admin_authenticator = AdminAuthenticator(settings.admin_api_key.get_secret_value())
         self.admin_queries = AdminQueries(uow=self.uow)
@@ -193,7 +222,16 @@ class Container:
             self.telegram_bot = TelegramBotRunner(self.bot, build_dispatcher(decisions))
 
         self.scheduler = Scheduler(
-            [PeriodicJob("expire_intents", settings.expire_interval_seconds, self.expire_intents)]
+            [
+                PeriodicJob(
+                    "expire_intents", settings.expire_interval_seconds, self.expire_intents
+                ),
+                PeriodicJob(
+                    "reconcile_operations",
+                    settings.reconcile_interval_seconds,
+                    self.reconcile_operations,
+                ),
+            ]
             if settings.background_jobs
             else []
         )

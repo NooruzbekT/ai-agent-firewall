@@ -21,6 +21,9 @@ from aff.gateway.application.intents.decide import ApproveIntent, RejectIntent
 from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.get import GetIntent
 from aff.gateway.application.intents.preview import PreviewIntent
+from aff.gateway.application.intents.revoke import RevokeIntent
+from aff.gateway.application.operations.reconcile import ReconcileOperation
+from aff.gateway.application.operations.rollback import RollbackOperation
 from aff.gateway.domain.errors import UnauthorizedError
 from aff.gateway.presentation.http.middleware import request_id_of
 from aff.shared.jsontypes import JsonObject
@@ -47,6 +50,8 @@ class GatewayServices(Protocol):
     def get_intent(self) -> GetIntent: ...
     @property
     def catalog(self) -> ActionCatalog: ...
+    @property
+    def rollback_operation(self) -> RollbackOperation: ...
 
 
 class AdminServices(Protocol):
@@ -68,6 +73,12 @@ class AdminServices(Protocol):
     def approve_intent(self) -> ApproveIntent: ...
     @property
     def reject_intent(self) -> RejectIntent: ...
+    @property
+    def revoke_intent(self) -> RevokeIntent: ...
+    @property
+    def rollback_operation(self) -> RollbackOperation: ...
+    @property
+    def reconcile_operation(self) -> ReconcileOperation: ...
 
 
 def get_services(request: Request) -> GatewayServices:

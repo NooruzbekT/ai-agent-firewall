@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 
+from aff.gateway.application import retry as retry_module
 from aff.gateway.application.audit import AuditWriter
 from aff.gateway.application.auth import AdminAuthenticator, AgentAuthenticator
 from aff.gateway.application.dto import AgentContext, ExecuteCommand, PreviewCommand
-from aff.gateway.application.intents import execute as execute_module
 from aff.gateway.application.intents.decide import ApproveIntent, RejectIntent
 from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.expire import ExpireStaleIntents
@@ -21,6 +21,7 @@ from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import parse_agent_keys
 from aff.gateway.domain.connectors import (
+    INVALID_PATH_VALUE,
     ActionSpec,
     ExecutionOutcome,
     ExecutionResult,
@@ -234,7 +235,7 @@ class TestExecute:
     async def test_outcome_survives_a_locked_database(
         self, app: App, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(execute_module, "FINISH_DELAYS", (0, 0, 0))
+        monkeypatch.setattr(retry_module, "FINISH_DELAYS", (0, 0, 0))
         intent_id, token = await approved(app)
         original = app.connector.execute
 
@@ -254,7 +255,7 @@ class TestExecute:
     async def test_outcome_lost_after_all_retries_raises(
         self, app: App, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(execute_module, "FINISH_DELAYS", (0,))
+        monkeypatch.setattr(retry_module, "FINISH_DELAYS", (0,))
         intent_id, token = await approved(app)
         original = app.connector.execute
 
@@ -325,6 +326,13 @@ class TestExecute:
         app.connector.execution = ExecutionResult(ExecutionOutcome.FAILED, error="limit")
         with pytest.raises(UpstreamError, match="limit"):
             await app.execute(AGENT, ExecuteCommand(intent_id, token, "bank.transfer", TRANSFER))
+
+    async def test_unsafe_path_value_says_request_was_not_sent(self, app: App) -> None:
+        intent_id, token = await approved(app)
+        app.connector.execution = ExecutionResult(ExecutionOutcome.FAILED, error=INVALID_PATH_VALUE)
+        with pytest.raises(UpstreamError, match="Request was not sent") as raised:
+            await app.execute(AGENT, ExecuteCommand(intent_id, token, "bank.transfer", TRANSFER))
+        assert raised.value.details["intent_id"] == intent_id
 
 
 class TestDecide:

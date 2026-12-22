@@ -8,7 +8,7 @@ from aff.gateway.application.dto import AgentContext, IntentResult, PreviewComma
 from aff.gateway.application.notify import notify_safely
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.tokens import TokenService, token_event_data
-from aff.gateway.domain.connectors import ActionSpec, SimulationResult
+from aff.gateway.domain.connectors import CONNECTOR_UNAVAILABLE, ActionSpec, SimulationResult
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.errors import (
@@ -36,7 +36,7 @@ ENDPOINT = "preview"
 NOT_SIMULATED_ERROR = "not_simulated:policy_deny"
 # Нейтральный вход для combine()/score(), когда политика уже дала deny.
 NOT_SIMULATED = SimulationResult(ok=True, would_succeed=True)
-UNAVAILABLE = "connector_unavailable"
+UNAVAILABLE = CONNECTOR_UNAVAILABLE
 # Иначе агент может завалить админа заявками, и настоящие потеряются среди них.
 MAX_PENDING_PER_AGENT = 20
 _FINAL_EVENT = {

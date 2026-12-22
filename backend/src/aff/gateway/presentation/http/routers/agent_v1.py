@@ -7,6 +7,7 @@ from fastapi import APIRouter, Path, Response, status
 from aff.gateway.application.catalog import ACTIONS_ENDPOINT, TOOLS_ENDPOINT
 from aff.gateway.application.dto import ExecuteCommand, PreviewCommand
 from aff.gateway.application.intents import execute, get, preview
+from aff.gateway.application.operations import rollback
 from aff.gateway.domain.value_objects.enums import OperationStatus
 from aff.gateway.presentation.http.deps import AgentDep, ServicesDep
 from aff.gateway.presentation.http.schemas.catalog import (
@@ -22,9 +23,11 @@ from aff.gateway.presentation.http.schemas.intents import (
     OperationView,
     PreviewRequest,
     PreviewResponse,
+    RollbackResponse,
 )
 
 IntentId = Annotated[str, Path(min_length=1, max_length=64)]
+OperationId = Annotated[str, Path(min_length=1, max_length=64)]
 
 router = APIRouter(
     prefix="/v1",
@@ -73,6 +76,14 @@ async def execute_intent(
     if result.operation.status is OperationStatus.UNKNOWN:
         response.status_code = status.HTTP_202_ACCEPTED
     return ExecuteResponse(operation=OperationView.of(result.operation))
+
+
+@router.post("/operations/{operation_id}/rollback", name=rollback.ENDPOINT)
+async def rollback_operation(
+    operation_id: OperationId, agent: AgentDep, services: ServicesDep
+) -> RollbackResponse:
+    operation = await services.rollback_operation.for_agent(agent, operation_id)
+    return RollbackResponse(operation=OperationView.of(operation))
 
 
 @router.get("/actions", name=ACTIONS_ENDPOINT)

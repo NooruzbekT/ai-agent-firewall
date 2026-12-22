@@ -38,7 +38,9 @@ class OperationFilter:
     statuses: tuple[OperationStatus, ...] = ()
     intent_id: str | None = None
     action: str | None = None
-    updated_before: datetime | None = None
+    updated_before: datetime | None = None  # updated_at < updated_before
+    updated_after: datetime | None = None  # updated_at >= updated_after
+    oldest_first: bool = False  # по возрастанию id; курсор тогда — id > cursor
 
 
 @dataclass(frozen=True, slots=True)

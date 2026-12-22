@@ -5,6 +5,11 @@ from pathlib import Path
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from aff.gateway.application.retry import FINISH_DELAYS
+
+# Самый длинный откат (bank.transfer): 2 чтения до, компенсация, 2 чтения после.
+LONGEST_CALL_CHAIN = 5
+
 DEFAULT_AGENT_ID = "demo-agent"
 
 
@@ -65,6 +70,9 @@ class GatewaySettings(BaseSettings):
     telegram_admin_chat_ids: str = ""
     background_jobs: bool = True
     expire_interval_seconds: float = Field(default=5.0, gt=0)
+    reconcile_interval_seconds: float = Field(default=10.0, gt=0)
+    reconcile_stuck_after_seconds: float = Field(default=60.0, gt=0)
+    reconcile_max_age_seconds: float = Field(default=600.0, gt=0)
 
     @field_validator("token_secret", "admin_api_key")
     @classmethod
@@ -91,6 +99,18 @@ class GatewaySettings(BaseSettings):
         # Иначе агент мог бы одобрять собственные заявки.
         if self.admin_api_key.get_secret_value() in self.agent_keys():
             raise ValueError("ADMIN_API_KEY must differ from every AGENT_API_KEYS key")
+        return self
+
+    @model_validator(mode="after")
+    def _stuck_after_outlives_calls(self) -> GatewaySettings:
+        # Нижняя граница без учёта ожидания занятой БД: порог ниже неё переводит ещё идущий
+        # execute в unknown, а идущий откат — в rollback_failed.
+        minimum = LONGEST_CALL_CHAIN * self.connector_timeout_seconds + sum(FINISH_DELAYS)
+        if self.reconcile_stuck_after_seconds <= minimum:
+            raise ValueError(
+                f"RECONCILE_STUCK_AFTER_SECONDS must exceed {minimum:g} "
+                f"({LONGEST_CALL_CHAIN} x CONNECTOR_TIMEOUT_SECONDS plus write retry pauses)"
+            )
         return self
 
     def agent_keys(self) -> dict[str, str]:
