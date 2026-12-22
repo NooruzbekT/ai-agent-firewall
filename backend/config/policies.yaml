@@ -1,0 +1,45 @@
+# Стартовый набор политик. Приоритет: deny > require_approval > allow; ничего не совпало -> default_effect.
+default_effect: deny
+rules:
+  - id: no-account-closure
+    action: bank.close_account
+    effect: deny
+    reason: Закрытие счёта необратимо и запрещено для агентов
+  - id: transfer-hard-limit
+    action: bank.transfer
+    effect: deny
+    conditions: [{field: amount, op: gt, value: 10000}]
+    reason: Сумма превышает жёсткий лимит 10 000
+  - id: transfer-recipient-allowlist
+    action: bank.transfer
+    effect: deny
+    conditions: [{field: to_account, op: not_in, value: [ACC-1001, ACC-1002, ACC-1003]}]
+    reason: Получатель не в белом списке
+  - id: transfer-large-needs-human
+    action: bank.transfer
+    effect: require_approval
+    conditions: [{field: amount, op: gt, value: 1000}]
+    reason: Перевод больше 1 000 требует подтверждения
+  - id: limit-raise-needs-human
+    action: bank.set_daily_limit
+    effect: require_approval
+    conditions: [{field: limit, op: gt, value: 5000}]
+    reason: Повышение лимита выше 5 000 требует подтверждения
+  - {id: transfer-allow, action: bank.transfer, effect: allow}
+  - {id: limit-allow, action: bank.set_daily_limit, effect: allow}
+  - id: export-destination-allowlist
+    action: crm.export_customers
+    effect: deny
+    conditions: [{field: destination, op: not_in, value: [s3://internal-reports]}]
+    reason: Выгрузка данных клиентов во внешний адрес запрещена
+  - id: export-pii-needs-human
+    action: crm.export_customers
+    effect: require_approval
+    conditions: [{field: fields, op: contains_any, value: [email, phone]}]
+    reason: Выгрузка персональных данных требует подтверждения
+  - id: delete-needs-human
+    action: crm.delete_customer
+    effect: require_approval
+    reason: Удаление клиента требует подтверждения
+  - {id: crm-update-allow, action: crm.update_customer, effect: allow}
+  - {id: crm-export-allow, action: crm.export_customers, effect: allow}

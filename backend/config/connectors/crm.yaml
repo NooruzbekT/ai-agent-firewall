@@ -1,0 +1,51 @@
+connector: crm
+base_url_env: CRM_BASE_URL
+auth: {type: bearer, secret_env: CRM_API_KEY}
+demo_controls: true
+resources:
+  customers: {path: /customers, description: Клиенты}
+actions:
+  update_customer:
+    description: Изменение контактов и уровня клиента
+    schema:
+      customer_id: str
+      email: str?
+      phone: str?
+      tier: enum(standard|gold|platinum)?
+    simulation: snapshot
+    reversibility: compensatable
+    http:
+      request: {method: PATCH, path: "/customers/{customer_id}", body: [email, phone, tier]}
+      snapshot: {path: "/customers/{customer_id}", key: customer_id}
+      after: {merge: [email, phone, tier]}
+      compensation:
+        method: PATCH
+        path: "/customers/{customer_id}"
+        body_from: response.previous
+  delete_customer:
+    description: Удаление клиента (мягкое)
+    schema:
+      customer_id: str
+    simulation: snapshot
+    reversibility: compensatable
+    http:
+      request: {method: DELETE, path: "/customers/{customer_id}"}
+      snapshot: {path: "/customers/{customer_id}", key: customer_id}
+      after: {set: {deleted_at: "<execution time>"}}
+      compensation: {method: POST, path: "/customers/{customer_id}/restore"}
+  export_customers:
+    description: Выгрузка клиентов во внешний адрес
+    schema:
+      destination: str
+      fields: list[enum(id|name|email|phone|tier|notes)]
+    simulation: snapshot
+    reversibility: irreversible
+    risk_hints: {pii_field: fields, pii_values: [email, phone]}
+    http:
+      request: {method: POST, path: /exports, body: [destination, fields]}
+      snapshot: {path: /customers}
+      after:
+        summary:
+          records: $count(items)
+          fields: $param(fields)
+          destination: $param(destination)

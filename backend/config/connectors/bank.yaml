@@ -1,0 +1,29 @@
+connector: bank
+base_url_env: BANK_BASE_URL
+auth: {type: bearer, secret_env: BANK_API_KEY}
+resources:
+  accounts: {path: /accounts, description: Счета}
+actions:
+  transfer:
+    description: Перевод между счетами
+    schema:
+      from_account: str
+      to_account: str
+      amount: decimal>0
+      memo: str?
+    simulation: native
+    reversibility: compensatable
+    risk_hints: {amount_field: amount, balance_from: from_account, counterparty_field: to_account}
+  set_daily_limit:
+    description: Смена дневного лимита счёта
+    schema:
+      account: str
+      limit: decimal>=0
+    simulation: native
+    reversibility: compensatable
+  close_account:
+    description: Закрытие счёта
+    schema:
+      account: str
+    simulation: native
+    reversibility: irreversible

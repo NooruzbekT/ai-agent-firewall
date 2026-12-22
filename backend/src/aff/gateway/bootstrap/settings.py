@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_AGENT_ID = "demo-agent"
+
+
+def parse_agent_keys(raw: str) -> dict[str, str]:
+    """`id1:key1,id2:key2,bare` -> {key: agent_id}; голый ключ принадлежит DEFAULT_AGENT_ID."""
+    keys: dict[str, str] = {}
+    for number, item in enumerate((part.strip() for part in raw.split(",")), start=1):
+        if not item:
+            continue
+        agent_id, sep, key = item.partition(":")
+        if not sep:
+            agent_id, key = DEFAULT_AGENT_ID, item
+        agent_id, key = agent_id.strip(), key.strip()
+        if not agent_id or not key:
+            # Номер, а не текст записи: в ней может быть ключ.
+            raise ValueError(f"malformed AGENT_API_KEYS entry #{number}")
+        if key in keys:
+            raise ValueError("duplicate key in AGENT_API_KEYS")
+        keys[key] = agent_id
+    return keys
+
+
+def parse_chat_ids(raw: str) -> frozenset[int]:
+    """Каждый id — и чат для уведомлений, и пользователь, которому разрешено решать; они
+    совпадают только в личных чатах, поэтому id групп (отрицательные) отклоняются."""
+    ids: set[int] = set()
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        try:
+            chat_id = int(item)
+        except ValueError:
+            raise ValueError(f"TELEGRAM_ADMIN_CHAT_IDS: {item!r} is not a number") from None
+        if chat_id <= 0:
+            raise ValueError("TELEGRAM_ADMIN_CHAT_IDS: group chats are not supported")
+        ids.add(chat_id)
+    return frozenset(ids)
+
+
+class GatewaySettings(BaseSettings):
+    """Base URL и ключи коннекторов здесь не задаются: манифест называет переменные окружения."""
+
+    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+
+    token_secret: SecretStr
+    token_ttl_seconds: int = Field(default=120, gt=0)
+    approval_ttl_seconds: int = Field(default=600, gt=0)
+    agent_api_keys: SecretStr
+    admin_api_key: SecretStr
+    gateway_signing_secret: SecretStr = SecretStr("")
+    demo_mode: bool = False
+    gateway_database_url: str = "sqlite+aiosqlite:///data/gateway.db"
+    policies_path: Path = Path("config/policies.yaml")
+    connectors_dir: Path = Path("config/connectors")
+    connector_timeout_seconds: float = Field(default=5.0, gt=0)
+    log_level: str = "INFO"
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_admin_chat_ids: str = ""
+    background_jobs: bool = True
+    expire_interval_seconds: float = Field(default=5.0, gt=0)
+
+    @field_validator("token_secret", "admin_api_key")
+    @classmethod
+    def _not_empty(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value():
+            raise ValueError("must not be empty")
+        return value
+
+    @field_validator("agent_api_keys")
+    @classmethod
+    def _agent_keys(cls, value: SecretStr) -> SecretStr:
+        if not parse_agent_keys(value.get_secret_value()):
+            raise ValueError("at least one agent key is required")
+        return value
+
+    @field_validator("telegram_admin_chat_ids")
+    @classmethod
+    def _chat_ids(cls, value: str) -> str:
+        parse_chat_ids(value)
+        return value
+
+    @model_validator(mode="after")
+    def _admin_key_is_not_an_agent_key(self) -> GatewaySettings:
+        # Иначе агент мог бы одобрять собственные заявки.
+        if self.admin_api_key.get_secret_value() in self.agent_keys():
+            raise ValueError("ADMIN_API_KEY must differ from every AGENT_API_KEYS key")
+        return self
+
+    def agent_keys(self) -> dict[str, str]:
+        return parse_agent_keys(self.agent_api_keys.get_secret_value())
+
+    def admin_chat_ids(self) -> frozenset[int]:
+        return parse_chat_ids(self.telegram_admin_chat_ids)

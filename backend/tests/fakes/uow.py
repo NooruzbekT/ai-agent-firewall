@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import copy
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from types import TracebackType
+from typing import Self
+
+from aff.gateway.domain.entities.audit_event import (
+    AuditEvent,
+    AuditRecord,
+    ChainHead,
+    ChainVerification,
+)
+from aff.gateway.domain.entities.intent import Intent
+from aff.gateway.domain.entities.operation import Operation
+from aff.gateway.domain.entities.token import IntentToken
+from aff.gateway.domain.errors import InvalidParamsError
+from aff.gateway.domain.ports.repositories import (
+    AuditFilter,
+    AuditRepository,
+    IntentFilter,
+    IntentRepository,
+    KeyValueRepository,
+    OperationFilter,
+    OperationRepository,
+    Page,
+    TokenRepository,
+)
+from aff.gateway.domain.services.audit_chain import GENESIS_HASH, seal, verify_chain
+from aff.gateway.domain.value_objects.action_name import ActionName
+from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
+
+
+@dataclass
+class Store:
+    intents: dict[str, Intent] = field(default_factory=dict)
+    tokens: dict[str, IntentToken] = field(default_factory=dict)
+    operations: dict[str, Operation] = field(default_factory=dict)
+    audit: list[AuditRecord] = field(default_factory=list)
+    kv: dict[str, str] = field(default_factory=dict)
+
+
+class _Intents:
+    def __init__(self, store: Store) -> None:
+        self._s = store
+
+    async def get(self, intent_id: str) -> Intent | None:
+        return copy.deepcopy(self._s.intents.get(intent_id))
+
+    async def get_for_update(self, intent_id: str) -> Intent | None:
+        return await self.get(intent_id)
+
+    async def add(self, intent: Intent) -> None:
+        if intent.id in self._s.intents:
+            raise ValueError(f"duplicate intent {intent.id}")
+        self._s.intents[intent.id] = copy.deepcopy(intent)
+
+    async def save(self, intent: Intent) -> None:
+        self._s.intents[intent.id] = copy.deepcopy(intent)
+
+    async def list(
+        self, flt: IntentFilter, cursor: str | None = None, limit: int = 50
+    ) -> Page[Intent]:
+        items = [
+            copy.deepcopy(i)
+            for i in sorted(self._s.intents.values(), key=lambda i: i.id, reverse=True)
+            if (not flt.statuses or i.status in flt.statuses)
+            and (flt.agent_id is None or i.agent_id == flt.agent_id)
+            and (flt.action is None or str(i.action) == flt.action)
+            and (
+                flt.expired_by is None
+                or (i.expires_at is not None and i.expires_at <= flt.expired_by)
+            )
+            and (cursor is None or i.id < cursor)
+        ]
+        return Page(tuple(items[:limit]), None)
+
+    async def count_by_status(self) -> Mapping[IntentStatus, int]:
+        return Counter(i.status for i in self._s.intents.values())
+
+    async def count_pending(self, agent_id: str) -> int:
+        return sum(
+            i.agent_id == agent_id and i.status is IntentStatus.PENDING_APPROVAL
+            for i in self._s.intents.values()
+        )
+
+
+class _Tokens:
+    def __init__(self, store: Store) -> None:
+        self._s = store
+
+    async def get(self, jti: str) -> IntentToken | None:
+        return copy.deepcopy(self._s.tokens.get(jti))
+
+    async def get_by_intent(self, intent_id: str) -> IntentToken | None:
+        found = next((t for t in self._s.tokens.values() if t.intent_id == intent_id), None)
+        return copy.deepcopy(found)
+
+    async def add(self, token: IntentToken) -> None:
+        if token.intent_id not in self._s.intents:
+            raise ValueError("token references a missing intent")
+        if any(t.intent_id == token.intent_id for t in self._s.tokens.values()):
+            raise ValueError("one token per intent")
+        self._s.tokens[token.jti] = copy.deepcopy(token)
+
+    async def save(self, token: IntentToken) -> None:
+        self._s.tokens[token.jti] = copy.deepcopy(token)
+
+    async def consume(self, jti: str, at: datetime) -> bool:
+        token = self._s.tokens.get(jti)
+        if token is None or token.status is not TokenStatus.ISSUED or token.expires_at <= at:
+            return False
+        token.status = TokenStatus.USED
+        token.used_at = at
+        return True
+
+
+class _Operations:
+    def __init__(self, store: Store) -> None:
+        self._s = store
+
+    async def get(self, operation_id: str) -> Operation | None:
+        return copy.deepcopy(self._s.operations.get(operation_id))
+
+    async def get_for_update(self, operation_id: str) -> Operation | None:
+        return await self.get(operation_id)
+
+    async def get_by_intent(self, intent_id: str) -> Operation | None:
+        found = next((o for o in self._s.operations.values() if o.intent_id == intent_id), None)
+        return copy.deepcopy(found)
+
+    async def add(self, operation: Operation) -> None:
+        if operation.intent_id not in self._s.intents:
+            raise ValueError("operation references a missing intent")
+        if any(o.intent_id == operation.intent_id for o in self._s.operations.values()):
+            raise ValueError("one operation per intent")
+        self._s.operations[operation.id] = copy.deepcopy(operation)
+
+    async def save(self, operation: Operation) -> None:
+        self._s.operations[operation.id] = copy.deepcopy(operation)
+
+    async def list(
+        self, flt: OperationFilter, cursor: str | None = None, limit: int = 50
+    ) -> Page[Operation]:
+        items = [
+            copy.deepcopy(o)
+            for o in sorted(self._s.operations.values(), key=lambda o: o.id, reverse=True)
+            if (not flt.statuses or o.status in flt.statuses)
+            and (flt.intent_id is None or o.intent_id == flt.intent_id)
+            and (flt.action is None or str(o.action) == flt.action)
+            and (flt.updated_before is None or o.updated_at < flt.updated_before)
+            and (cursor is None or o.id < cursor)
+        ]
+        return Page(tuple(items[:limit]), None)
+
+    async def count_by_status(self) -> Mapping[OperationStatus, int]:
+        return Counter(o.status for o in self._s.operations.values())
+
+    async def has_executed(self, action: ActionName, field: str, value: str) -> bool:
+        return any(
+            o.action == action and o.executed_at is not None and o.params.get(field) == value
+            for o in self._s.operations.values()
+        )
+
+
+class _Audit:
+    def __init__(self, store: Store) -> None:
+        self._s = store
+
+    async def append(self, event: AuditEvent) -> AuditRecord:
+        last = self._s.audit[-1] if self._s.audit else None
+        record = seal(last.seq + 1 if last else 1, event, last.hash if last else GENESIS_HASH)
+        self._s.audit.append(record)
+        return record
+
+    @staticmethod
+    def _matches(r: AuditRecord, flt: AuditFilter) -> bool:
+        return (
+            (not flt.events or r.event.event in flt.events)
+            and (flt.intent_id is None or r.event.intent_id == flt.intent_id)
+            and (flt.agent_id is None or r.event.agent_id == flt.agent_id)
+        )
+
+    async def list(
+        self, flt: AuditFilter, cursor: str | None = None, limit: int = 50
+    ) -> Page[AuditRecord]:
+        if cursor is not None and not (cursor.isascii() and cursor.isdigit()):
+            raise InvalidParamsError("Invalid cursor", {"cursor": cursor})
+        items = [
+            r
+            for r in reversed(self._s.audit)
+            if self._matches(r, flt) and (cursor is None or r.seq < int(cursor))
+        ]
+        return Page(tuple(items[:limit]), None)
+
+    async def count(self, flt: AuditFilter) -> int:
+        return sum(self._matches(r, flt) for r in self._s.audit)
+
+    async def verify(self, after: ChainHead | None = None) -> ChainVerification:
+        start = after.seq if after else 0
+        return verify_chain([r for r in self._s.audit if r.seq > start], after)
+
+
+class _KeyValue:
+    def __init__(self, store: Store) -> None:
+        self._s = store
+
+    async def get(self, key: str) -> str | None:
+        return self._s.kv.get(key)
+
+    async def set(self, key: str, value: str) -> None:
+        self._s.kv[key] = value
+
+
+class InMemoryUnitOfWork:
+    """Работает с копией хранилища; commit() публикует копию, иначе она отбрасывается."""
+
+    intents: IntentRepository
+    tokens: TokenRepository
+    operations: OperationRepository
+    audit: AuditRepository
+    kv: KeyValueRepository
+
+    def __init__(self, owner: InMemoryUnitOfWorkFactory, *, read_only: bool = False) -> None:
+        self._owner = owner
+        self._read_only = read_only
+        self._work: Store | None = None
+
+    def _bind(self, work: Store) -> None:
+        self._work = work
+        self.intents = _Intents(work)
+        self.tokens = _Tokens(work)
+        self.operations = _Operations(work)
+        self.audit = _Audit(work)
+        self.kv = _KeyValue(work)
+
+    async def __aenter__(self) -> Self:
+        self._bind(copy.deepcopy(self._owner.store))
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._work = None
+
+    async def commit(self) -> None:
+        if self._work is None:
+            raise RuntimeError("unit of work is not active")
+        if self._read_only:
+            raise RuntimeError("read-only unit of work cannot commit")
+        if self._owner.failing_commits:
+            self._owner.failing_commits -= 1
+            raise RuntimeError("database is locked")
+        self._owner.store = copy.deepcopy(self._work)
+        self._owner.commits += 1
+
+    async def rollback(self) -> None:
+        self._bind(copy.deepcopy(self._owner.store))
+
+
+class InMemoryUnitOfWorkFactory:
+    def __init__(self) -> None:
+        self.store = Store()
+        self.commits = 0
+        self.failing_commits = 0
+
+    def __call__(self, *, read_only: bool = False) -> InMemoryUnitOfWork:
+        return InMemoryUnitOfWork(self, read_only=read_only)
+
+    def events(self) -> list[str]:
+        return [str(r.event.event) for r in self.store.audit]

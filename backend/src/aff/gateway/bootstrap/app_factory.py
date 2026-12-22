@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from aff.gateway.bootstrap.container import Container, Overrides
+from aff.gateway.bootstrap.settings import GatewaySettings
+from aff.gateway.presentation.http.errors import install_error_handlers
+from aff.gateway.presentation.http.middleware import BodyLimitMiddleware, RequestIdMiddleware
+from aff.gateway.presentation.http.routers import admin, agent_v1, health
+
+MAX_BODY_BYTES = 256 * 1024
+
+
+def create_app(
+    settings: GatewaySettings | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    overrides: Overrides | None = None,
+) -> FastAPI:
+    """Контейнер собирается сразу: битый манифест или политика падают на старте."""
+    container = Container(
+        settings or GatewaySettings(),  # type: ignore[call-arg]
+        os.environ if env is None else env,
+        overrides or Overrides(),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await container.startup()
+        try:
+            yield
+        finally:
+            await container.aclose()
+
+    app = FastAPI(title="AI Agent Firewall", lifespan=lifespan)
+    app.state.container = container
+    install_error_handlers(app)
+    app.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)
+    app.add_middleware(RequestIdMiddleware)
+    app.include_router(health.router)
+    app.include_router(agent_v1.router)
+    app.include_router(admin.router)
+    return app

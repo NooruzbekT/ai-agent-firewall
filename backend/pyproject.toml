@@ -1,0 +1,133 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aff"
+version = "0.1.0"
+description = "AI Agent Firewall prototype"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.168.3",
+    "uvicorn[standard]>=0.58.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "httpx2>=2.18.1",
+    "pyyaml>=6.0.5",
+    "structlog>=26.1.0",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "aiogram>=3.34.0",
+    "python-ulid>=4.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
+    "import-linter>=2.18",
+    "types-PyYAML>=6.0.12",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aff"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "ASYNC", "S", "PT", "C4", "PIE", "RET"]
+# Комментарии и docstring на русском: кириллица в них не опечатка.
+ignore = ["RUF002", "RUF003"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body"]
+
+[tool.ruff.lint.isort]
+required-imports = ["from __future__ import annotations"]
+known-first-party = ["aff", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+# S105: члены enum с именами TOKEN* — префиксы ID и коды событий/ошибок, а не секреты.
+"src/aff/gateway/domain/errors.py" = ["S105"]
+"src/aff/gateway/domain/entities/audit_event.py" = ["S105"]
+"src/aff/shared/ids.py" = ["S105"]
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "src"
+files = ["src", "tests"]
+explicit_package_bases = true
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.importlinter]
+root_package = "aff"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "gateway: layers"
+type = "layers"
+containers = ["aff.gateway"]
+layers = ["bootstrap", "presentation | infrastructure", "application", "domain"]
+
+[[tool.importlinter.contracts]]
+name = "gateway: domain is pure"
+type = "forbidden"
+source_modules = ["aff.gateway.domain"]
+forbidden_modules = ["fastapi", "starlette", "sqlalchemy", "aiosqlite", "httpx", "httpx2", "aiogram", "pydantic", "yaml"]
+
+[[tool.importlinter.contracts]]
+name = "gateway: application has no framework imports"
+type = "forbidden"
+source_modules = ["aff.gateway.application"]
+forbidden_modules = ["fastapi", "starlette", "sqlalchemy", "aiosqlite", "httpx", "httpx2", "aiogram"]
+
+[[tool.importlinter.contracts]]
+name = "agent: layers"
+type = "layers"
+containers = ["aff.agent"]
+layers = ["bootstrap", "presentation | infrastructure", "application", "domain"]
+
+[[tool.importlinter.contracts]]
+name = "agent: domain is pure"
+type = "forbidden"
+source_modules = ["aff.agent.domain"]
+forbidden_modules = ["fastapi", "starlette", "sqlalchemy", "aiosqlite", "httpx", "httpx2", "aiogram", "pydantic", "yaml"]
+
+[[tool.importlinter.contracts]]
+name = "agent: application has no framework imports"
+type = "forbidden"
+source_modules = ["aff.agent.application"]
+forbidden_modules = ["fastapi", "starlette", "sqlalchemy", "aiosqlite", "httpx", "httpx2", "aiogram"]
+
+[[tool.importlinter.contracts]]
+name = "services are independent"
+type = "independence"
+modules = ["aff.gateway", "aff.agent", "aff.mocks"]
+
+[[tool.importlinter.contracts]]
+name = "shared depends on no service"
+type = "forbidden"
+source_modules = ["aff.shared"]
+forbidden_modules = ["aff.gateway", "aff.agent", "aff.mocks"]
