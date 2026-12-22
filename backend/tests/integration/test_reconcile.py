@@ -173,11 +173,13 @@ async def test_tightened_policy_blocks_replay(gateway: Gateway) -> None:
     assert (await operation_of(gateway, operation["id"])).status == "unknown"
     assert await source_balance(gateway) == source
     blocked = [
-        e
-        for e in await unknown_events(gateway, operation["intent_id"])
-        if e.get("reason") == "policy_blocked"
+        dict(r.event.data)
+        for r in await gateway.audit()
+        if r.event.intent_id == operation["intent_id"] and r.event.event == "policy_changed"
     ]
-    assert blocked == [{"reason": "policy_blocked", "effect": "deny", "rules": ["freeze"]}]
+    assert blocked == [
+        {"reason": "reconcile_replay", "effect": "deny", "matched_rules": ["freeze"]}
+    ]
     assert len(gateway.notifier.alerts) == 1
 
 

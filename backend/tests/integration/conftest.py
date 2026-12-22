@@ -27,6 +27,7 @@ CONFIG = Path(__file__).parents[2] / "config"
 AGENT_KEY = "agent-key"
 OTHER_AGENT_KEY = "other-agent-key"
 ADMIN_KEY = "admin-key"
+AUDIT_SECRET = "test-audit-secret-0123456789abcdef"
 TRANSFER: dict[str, Any] = {
     "from_account": "ACC-1001",
     "to_account": "ACC-1002",
@@ -164,6 +165,8 @@ async def _gateway(
     settings = GatewaySettings(
         **{
             "token_secret": SecretStr("test-token-secret"),
+            "audit_secret": SecretStr(AUDIT_SECRET),
+            "audit_anchor_path": tmp_path / "audit-anchors.log",
             "token_ttl_seconds": 120,
             "approval_ttl_seconds": 600,
             "agent_api_keys": SecretStr(f"demo-agent:{AGENT_KEY},other-agent:{OTHER_AGENT_KEY}"),

@@ -26,6 +26,7 @@ actions:
       location: str?
     simulation: snapshot
     reversibility: compensatable
+    agent_fields: [id, qty, location]
     http:
       request: {method: PATCH, path: "/items/{item_id}", body: [qty, location]}
       snapshot: {path: "/items/{item_id}", key: item_id}

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from aff.gateway.application.admin.probe import probe
+from aff.gateway.application.audit_integrity import AuditIntegrity
 from aff.gateway.domain.entities.audit_event import (
     AuditEventType,
     ChainHead,
@@ -41,9 +42,12 @@ class GetSummary:
     `/admin/audit/verify`.
     """
 
-    def __init__(self, *, uow: UnitOfWorkFactory, registry: ConnectorRegistry) -> None:
+    def __init__(
+        self, *, uow: UnitOfWorkFactory, registry: ConnectorRegistry, integrity: AuditIntegrity
+    ) -> None:
         self._uow = uow
         self._registry = registry
+        self._integrity = integrity
         self._checkpoint: ChainHead | None = None
 
     async def __call__(self) -> Summary:
@@ -54,7 +58,7 @@ class GetSummary:
             )
             intents = await uow.intents.count_by_status()
             operations = await uow.operations.count_by_status()
-            audit = await uow.audit.verify(after=self._checkpoint)
+        audit = await self._integrity.verify(after=self._checkpoint)
         self._advance(audit)
         # Целевые системы читаются вне транзакции.
         resources = await asyncio.gather(

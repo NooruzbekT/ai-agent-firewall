@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from aff.gateway.application.audit import AuditWriter
 from aff.gateway.application.dto import IntentResult
+from aff.gateway.application.notify import notify_safely
 from aff.gateway.application.operations.reconcile import STOPPED_KEY
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
+from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
 from aff.gateway.domain.value_objects.enums import IntentStatus, TokenStatus
@@ -18,9 +20,17 @@ class RevokeIntent:
     """`approved`: отзыв непогашенного токена. `executing` и `unknown`: остановка
     автоматических повторов (статус не меняется, ручная сверка доступна)."""
 
-    def __init__(self, *, uow: UnitOfWorkFactory, audit: AuditWriter, clock: Clock) -> None:
+    def __init__(
+        self,
+        *,
+        uow: UnitOfWorkFactory,
+        audit: AuditWriter,
+        notifier: ApprovalNotifier,
+        clock: Clock,
+    ) -> None:
         self._uow = uow
         self._audit = audit
+        self._notifier = notifier
         self._clock = clock
 
     async def __call__(
@@ -30,6 +40,8 @@ class RevokeIntent:
             intent = await uow.intents.get_for_update(intent_id)
             if intent is None:
                 raise IntentNotFoundError(details={"intent_id": intent_id})
+            # Иначе карточка одобренной человеком заявки в Telegram осталась бы «Одобрено».
+            update_card = intent.status is IntentStatus.APPROVED and intent.decided_by is not None
             if intent.status is IntentStatus.APPROVED:
                 await self._revoke_token(uow, intent, by, request_id)
             elif intent.status in (IntentStatus.EXECUTING, IntentStatus.UNKNOWN):
@@ -37,6 +49,10 @@ class RevokeIntent:
             else:
                 raise _not_revocable(intent)
             await uow.commit()
+        if update_card:
+            await notify_safely(
+                self._notifier.notify_decided(intent), "decided", intent_id=intent.id
+            )
         return IntentResult(intent)
 
     async def _revoke_token(

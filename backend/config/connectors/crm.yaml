@@ -14,6 +14,7 @@ actions:
       tier: enum(standard|gold|platinum)?
     simulation: snapshot
     reversibility: compensatable
+    agent_fields: [id, tier, deleted_at, updated_at]
     http:
       request: {method: PATCH, path: "/customers/{customer_id}", body: [email, phone, tier]}
       snapshot: {path: "/customers/{customer_id}", key: customer_id}
@@ -28,6 +29,7 @@ actions:
       customer_id: str
     simulation: snapshot
     reversibility: compensatable
+    agent_fields: [id, tier, deleted_at, updated_at]
     http:
       request: {method: DELETE, path: "/customers/{customer_id}"}
       snapshot: {path: "/customers/{customer_id}", key: customer_id}
@@ -41,6 +43,7 @@ actions:
     simulation: snapshot
     reversibility: irreversible
     risk_hints: {pii_field: fields, pii_values: [email, phone]}
+    agent_fields: [records, fields, destination]
     http:
       request: {method: POST, path: /exports, body: [destination, fields]}
       snapshot: {path: /customers}

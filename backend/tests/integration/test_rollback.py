@@ -61,8 +61,13 @@ async def test_rollback_restores_balance(gateway: Gateway) -> None:
     assert rolled_back["status"] == "rolled_back"
     assert rolled_back["rolled_back_at"] is not None
     assert rolled_back["compensation"]["succeeded"] is True
-    assert rolled_back["compensation"]["before"] != rolled_back["compensation"]["after"]
+    assert rolled_back["compensation"]["error"] is None
     assert await balances(gateway) == initial
+    stored = await gateway.operator.get(
+        "/admin/operations", params={"intent_id": operation["intent_id"]}
+    )
+    compensation = stored.json()["items"][0]["compensation"]
+    assert compensation["before"] != compensation["after"]
     events = await gateway.events(operation["intent_id"])
     assert events[-3:] == ["agent_request", "rollback_requested", "rollback_completed"]
     intent = (await gateway.client.get(f"/v1/intents/{operation['intent_id']}")).json()["intent"]
@@ -355,3 +360,21 @@ async def test_admin_rollback_of_missing_operation(gateway: Gateway) -> None:
     response = await gateway.operator.post("/admin/operations/op_missing/rollback")
 
     assert (response.status_code, error_code(response)) == (404, "operation_not_found")
+
+
+async def test_agent_rollback_hides_target_data(gateway: Gateway) -> None:
+    async with gateway.admin(gateway.crm) as admin:
+        email: str = (await admin.get("/customers/CUS-1002")).json()["email"]
+    operation = await upgraded_customer(gateway)
+
+    response = await rollback(gateway, operation["id"])
+
+    assert response.status_code == 200, response.text
+    assert email not in response.text
+    compensation = response.json()["operation"]["compensation"]
+    assert compensation["succeeded"] is True
+    assert compensation["before"]["CUS-1002"]["tier"] == "gold"
+    by_operator = await gateway.operator.get(
+        "/admin/operations", params={"intent_id": operation["intent_id"]}
+    )
+    assert email in by_operator.text

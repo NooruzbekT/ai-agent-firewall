@@ -175,7 +175,7 @@ class PreviewIntent:
                 self._notifier.notify_pending(intent), "pending", intent_id=intent.id
             )
         issued = self._tokens.present(token, intent) if token is not None else None
-        return IntentResult(intent, issued)
+        return IntentResult(intent, issued, spec.agent_fields)
 
     @staticmethod
     def _preview(spec: ActionSpec, simulation: SimulationResult | None) -> Preview:

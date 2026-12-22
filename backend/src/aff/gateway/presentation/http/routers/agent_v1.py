@@ -75,15 +75,15 @@ async def execute_intent(
     result = await services.execute_intent(agent, command)
     if result.operation.status is OperationStatus.UNKNOWN:
         response.status_code = status.HTTP_202_ACCEPTED
-    return ExecuteResponse(operation=OperationView.of(result.operation))
+    return ExecuteResponse(operation=OperationView.of(result.operation, result.agent_fields))
 
 
 @router.post("/operations/{operation_id}/rollback", name=rollback.ENDPOINT)
 async def rollback_operation(
     operation_id: OperationId, agent: AgentDep, services: ServicesDep
 ) -> RollbackResponse:
-    operation = await services.rollback_operation.for_agent(agent, operation_id)
-    return RollbackResponse(operation=OperationView.of(operation))
+    result = await services.rollback_operation.for_agent(agent, operation_id)
+    return RollbackResponse(operation=OperationView.of(result.operation, result.agent_fields))
 
 
 @router.get("/actions", name=ACTIONS_ENDPOINT)

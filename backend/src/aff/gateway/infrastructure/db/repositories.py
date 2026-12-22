@@ -25,7 +25,7 @@ from aff.gateway.domain.ports.repositories import (
     OperationFilter,
     Page,
 )
-from aff.gateway.domain.services.audit_chain import GENESIS_HASH, seal, verify_chain
+from aff.gateway.domain.services.audit_chain import GENESIS_HASH, AuditChain
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
 from aff.gateway.infrastructure.db import mappers
@@ -245,7 +245,9 @@ class SqlOperationRepository:
         return (await self._session.execute(stmt)).first() is not None
 
 
-def _verify_rows(rows: Sequence[RowMapping], after: ChainHead | None) -> ChainVerification:
+def _verify_rows(
+    chain: AuditChain, rows: Sequence[RowMapping], after: ChainHead | None
+) -> ChainVerification:
     """Строка, не отображаемая обратно в событие, — разрыв цепочки, а не ошибка сервера."""
     records: list[AuditRecord] = []
     unreadable: int | None = None
@@ -255,25 +257,22 @@ def _verify_rows(rows: Sequence[RowMapping], after: ChainHead | None) -> ChainVe
         except (ValueError, TypeError, KeyError):
             unreadable = row["seq"]
             break
-    result = verify_chain(records, after)
+    result = chain.verify(records, after)
     if not result.valid or unreadable is None:
         return result
     return ChainVerification(valid=False, checked=result.checked + 1, broken_at=unreadable)
 
 
 class SqlAuditRepository:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, chain: AuditChain) -> None:
         self._session = session
+        self._chain = chain
 
     async def append(self, event: AuditEvent) -> AuditRecord:
         # Безопасно без явной блокировки: каждая транзакция начинается с BEGIN IMMEDIATE.
-        last = (
-            await self._session.execute(
-                select(AuditRow.seq, AuditRow.hash).order_by(AuditRow.seq.desc()).limit(1)
-            )
-        ).first()
+        last = await self.head()
         seq, prev_hash = (last[0] + 1, last[1]) if last is not None else (1, GENESIS_HASH)
-        record = seal(seq, event, prev_hash)
+        record = self._chain.seal(seq, event, prev_hash)
         await self._session.execute(insert(AuditRow), [mappers.audit_to_row(record)])
         return record
 
@@ -315,9 +314,21 @@ class SqlAuditRepository:
             rows = (await self._session.execute(stmt)).mappings().all()
             if not rows:
                 return result
-            result = await asyncio.to_thread(_verify_rows, rows, result.head)
+            result = await asyncio.to_thread(_verify_rows, self._chain, rows, result.head)
             if not result.valid or len(rows) < VERIFY_BATCH:
                 return result
+
+    async def head(self) -> tuple[int, str] | None:
+        row = (
+            await self._session.execute(
+                select(AuditRow.seq, AuditRow.hash).order_by(AuditRow.seq.desc()).limit(1)
+            )
+        ).first()
+        return (row[0], row[1]) if row is not None else None
+
+    async def hash_at(self, seq: int) -> str | None:
+        stmt = select(AuditRow.hash).where(AuditRow.seq == seq)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
 
 
 class SqlKeyValueRepository:

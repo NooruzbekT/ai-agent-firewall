@@ -45,11 +45,19 @@ class IssuedToken:
 class IntentResult:
     intent: Intent
     token: IssuedToken | None = None
+    agent_fields: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
 class ExecuteResult:
     operation: Operation
+    agent_fields: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class RollbackResult:
+    operation: Operation
+    agent_fields: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

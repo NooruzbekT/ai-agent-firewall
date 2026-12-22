@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
-from aff.gateway.application.dto import AgentContext
+from aff.gateway.application.dto import AgentContext, RollbackResult
 from aff.gateway.application.notify import alert_once
 from aff.gateway.application.operations.outcome import Events
 from aff.gateway.application.policies import PolicyHolder
@@ -85,10 +85,10 @@ class RollbackOperation:
         self._policies = policies
         self._clock = clock
 
-    async def for_agent(self, ctx: AgentContext, operation_id: str) -> Operation:
-        return await self._run(
-            operation_id, _Caller(actor=ctx.actor, agent=ctx, request_id=ctx.request_id)
-        )
+    async def for_agent(self, ctx: AgentContext, operation_id: str) -> RollbackResult:
+        caller = _Caller(actor=ctx.actor, agent=ctx, request_id=ctx.request_id)
+        started = await self._start(operation_id, caller)
+        return RollbackResult(await self._finish(started, caller), started.spec.agent_fields)
 
     async def for_admin(
         self, operation_id: str, *, by: str, request_id: str | None = None
@@ -96,7 +96,10 @@ class RollbackOperation:
         return await self._run(operation_id, _Caller(actor=by, request_id=request_id))
 
     async def _run(self, operation_id: str, caller: _Caller) -> Operation:
-        started = await self._start(operation_id, caller)
+        return await self._finish(await self._start(operation_id, caller), caller)
+
+    async def _finish(self, started: _Started, caller: _Caller) -> Operation:
+        operation_id = started.operation.id
         result = await self._compensate(started)
         operation = await persist_outcome(
             lambda: self._record(started, caller, result),

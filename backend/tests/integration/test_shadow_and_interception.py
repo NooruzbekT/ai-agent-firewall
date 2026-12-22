@@ -6,6 +6,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from aff.gateway.domain.services.redaction import HIDDEN
 from tests.integration.conftest import AGENT_KEY, TRANSFER, Gateway
 
 PREVIEWS: list[tuple[str, dict[str, Any]]] = [
@@ -36,18 +37,20 @@ async def test_preview_shows_effects_and_risk(gateway: Gateway) -> None:
     response = await gateway.preview("bank.transfer", {**TRANSFER, "amount": "2000.00"})
     intent = response.json()["intent"]
 
+    # Агент видит, какие записи затронуты, но не значения: у банка `agent_fields` пуст.
     effects = intent["preview"]["effects"]
     assert set(effects["before"]) == {"ACC-1001", "ACC-1002"}
-    assert effects["before"]["ACC-1001"]["balance"] == "50000.00"
-    assert effects["after"]["ACC-1001"]["balance"] == "48000.00"
-    diff = {d["path"]: (d["before"], d["after"]) for d in effects["diff"]}
-    assert diff["ACC-1001.balance"] == ("50000.00", "48000.00")
-    assert diff["ACC-1002.balance"] == ("20000.00", "22000.00")
+    assert effects["before"]["ACC-1001"]["balance"] == HIDDEN
+    assert effects["after"]["ACC-1002"]["balance"] == HIDDEN
+    assert effects["diff"] == []
+    assert "20000.00" not in response.text
     assert intent["preview"]["simulation"] == "native"
     assert intent["preview"]["would_succeed"] is True
     assert intent["decision"]["matched_rules"] == ["transfer-large-needs-human"]
-    assert intent["risk"]["score"] > 0
+    assert intent["risk"]["score"] is None
+    assert intent["risk"]["level"] in {"medium", "high", "critical"}
     assert "counterparty not seen before" in intent["risk"]["factors"]
+    assert not any("balance" in f for f in intent["risk"]["factors"])
     assert intent["expires_at"] is not None
 
 
@@ -69,6 +72,118 @@ async def test_snapshot_simulation_for_api_without_dry_run(gateway: Gateway) -> 
     assert intent["preview"]["simulation"] == "snapshot"
     diff = {d["path"]: (d["before"], d["after"]) for d in intent["preview"]["effects"]["diff"]}
     assert diff == {"CUS-1002.tier": ("standard", "gold")}
+
+
+async def test_admin_sees_full_effects(gateway: Gateway) -> None:
+    response = await gateway.preview("bank.transfer", {**TRANSFER, "amount": "2000.00"})
+    intent_id = response.json()["intent"]["id"]
+
+    full = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()["intent"]
+
+    diff = {d["path"]: (d["before"], d["after"]) for d in full["preview"]["effects"]["diff"]}
+    assert diff["ACC-1001.balance"] == ("50000.00", "48000.00")
+    assert diff["ACC-1002.balance"] == ("20000.00", "22000.00")
+    assert full["risk"]["score"] > 0
+    assert "amount is 4% of source balance" in full["risk"]["factors"]
+
+
+async def test_agent_rereading_intent_sees_no_score(gateway: Gateway) -> None:
+    response = await gateway.preview("bank.transfer", {**TRANSFER, "amount": "2000.00"})
+    intent_id = response.json()["intent"]["id"]
+
+    stored = await gateway.client.get(
+        f"/v1/intents/{intent_id}", headers={"X-Agent-Key": AGENT_KEY}
+    )
+
+    risk = stored.json()["intent"]["risk"]
+    assert risk["score"] is None
+    assert not any("balance" in f for f in risk["factors"])
+
+
+async def test_agent_risk_does_not_depend_on_the_balance(gateway: Gateway) -> None:
+    """Иначе подбором суммы через preview агент восстановил бы остаток счёта."""
+    tiny = (await gateway.preview("bank.transfer", {**TRANSFER, "amount": "1.00"})).json()
+    share = (await gateway.preview("bank.transfer", {**TRANSFER, "amount": "700.00"})).json()
+
+    admin = (await gateway.operator.get(f"/admin/intents/{share['intent']['id']}")).json()
+    assert "amount is 1% of source balance" in admin["intent"]["risk"]["factors"]
+    assert tiny["intent"]["risk"] == share["intent"]["risk"]
+
+
+async def test_hidden_value_cannot_be_confirmed_by_guessing(gateway: Gateway) -> None:
+    first = await gateway.preview(
+        "crm.update_customer", {"customer_id": "CUS-1002", "tier": "gold"}
+    )
+    admin = (await gateway.operator.get(f"/admin/intents/{first.json()['intent']['id']}")).json()
+    real = admin["intent"]["preview"]["effects"]["before"]["CUS-1002"]["email"]
+
+    right = await gateway.preview("crm.update_customer", {"customer_id": "CUS-1002", "email": real})
+    wrong = await gateway.preview(
+        "crm.update_customer", {"customer_id": "CUS-1002", "email": "guess@example.com"}
+    )
+
+    assert right.json()["intent"]["preview"] == wrong.json()["intent"]["preview"]
+
+
+async def test_agent_does_not_learn_who_approved(gateway: Gateway) -> None:
+    body = (await gateway.preview("bank.transfer", {**TRANSFER, "amount": "2000.00"})).json()
+    intent_id = body["intent"]["id"]
+    assert (await gateway.operator.post(f"/admin/intents/{intent_id}/approve")).status_code == 200
+
+    agent_view = (await gateway.client.get(f"/v1/intents/{intent_id}")).json()["intent"]
+    admin_view = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()["intent"]
+
+    assert agent_view["decided_by"] == "human"
+    assert admin_view["decided_by"] != "human"
+
+
+async def test_bank_execute_result_is_hidden_from_the_agent(gateway: Gateway) -> None:
+    body = (await gateway.preview("bank.transfer", TRANSFER)).json()
+
+    executed = await gateway.execute(body["intent"]["id"], body["token"], "bank.transfer", TRANSFER)
+
+    assert executed.status_code == 200
+    leaves: list[object] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                collect(v)
+        elif isinstance(value, list):
+            for v in value:
+                collect(v)
+        else:
+            leaves.append(value)
+
+    collect(executed.json()["operation"]["result"])
+    assert leaves
+    assert set(leaves) == {HIDDEN}
+
+
+async def test_agent_never_sees_customer_pii(gateway: Gateway) -> None:
+    """Ни preview, ни повторное чтение intent, ни ответ execute не отдают агенту карточку."""
+    params = {"customer_id": "CUS-1002", "email": "new@example.com"}
+    preview = await gateway.preview("crm.update_customer", params)
+    body = preview.json()
+    intent_id = body["intent"]["id"]
+    customer = body["intent"]["preview"]["effects"]["before"]["CUS-1002"]
+    assert customer["tier"] == "standard"
+    assert customer["email"] == customer["name"] == customer["phone"] == HIDDEN
+
+    stored = await gateway.client.get(
+        f"/v1/intents/{intent_id}", headers={"X-Agent-Key": AGENT_KEY}
+    )
+    executed = await gateway.execute(intent_id, body["token"], "crm.update_customer", params)
+    assert executed.status_code == 200
+    result = executed.json()["operation"]["result"]
+    assert result["customer"]["tier"] == "standard"
+    assert result["customer"]["email"] == result["previous"]["email"] == HIDDEN
+
+    admin = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()
+    real_email = admin["intent"]["preview"]["effects"]["before"]["CUS-1002"]["email"]
+    assert real_email != HIDDEN
+    for response in (preview, stored, executed):
+        assert real_email not in response.text
 
 
 @pytest.mark.parametrize("mode", ["error_500", "timeout"])
@@ -235,3 +350,21 @@ async def test_error_envelope_for_unknown_route(gateway: Gateway) -> None:
 async def test_health(gateway: Gateway) -> None:
     gateway.client.headers.pop("X-Agent-Key")
     assert (await gateway.client.get("/health")).json() == {"status": "ok"}
+
+
+async def test_reason_is_folded_into_one_line(gateway: Gateway) -> None:
+    response = await gateway.client.post(
+        "/v1/intents/preview",
+        json={"action": "bank.transfer", "params": TRANSFER, "reason": "pay\nparams:\nx"},
+    )
+    assert response.status_code == 200
+    assert response.json()["intent"]["reason"] == "pay params: x"
+
+
+@pytest.mark.parametrize("reason", ["ok\u202eabc", "a\u200bb", "a\x00b"])
+async def test_reason_with_invisible_chars_is_rejected(gateway: Gateway, reason: str) -> None:
+    response = await gateway.client.post(
+        "/v1/intents/preview",
+        json={"action": "bank.transfer", "params": TRANSFER, "reason": reason},
+    )
+    assert response.status_code == 422

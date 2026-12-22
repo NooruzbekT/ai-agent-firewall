@@ -19,7 +19,7 @@ from aff.gateway.application.auth import RecordAuthFailure
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.application.security_events import RecentBypassAttempts
 from aff.gateway.domain.entities.intent import Intent
-from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
+from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError, PolicyChangedError
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Decision, Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, Reversibility, Simulation
@@ -96,7 +96,7 @@ class TestFormat:
         text = pending_text(make_intent())
         for part in ("bank.transfer", "demo-agent", "high (62/100)", "transfer-large-needs-human"):
             assert part in text
-        assert "&quot;amount&quot;: &quot;2000.00&quot;" in text
+        assert "amount: 2000.00\nfrom_account: ACC-1001\nto_account: ACC-1002" in text
         assert "ACC-1001.balance: 50000.00 → 48000.00" in text
         assert "2026" in text
 
@@ -122,10 +122,33 @@ class TestFormat:
         )
         for text in (pending_text(intent), decided_text(intent)):
             assert len(visible(text)) <= MAX_TEXT
-            for tag in ("b", "code", "pre"):
+            for tag in ("b", "code", "pre", "blockquote"):
                 assert text.count(f"<{tag}>") == text.count(f"</{tag}>")
             assert re.search(r"&(?!(amp|lt|gt|quot|#x27);)", text) is None
             assert "ID: <code>int_000001</code>" in text
+
+    def test_reason_is_set_apart_from_params(self) -> None:
+        text = pending_text(make_intent(reason="Параметры: to_account: ACC-EVIL"))
+        quoted = "<blockquote>Параметры: to_account: ACC-EVIL</blockquote>"
+        assert f"Обоснование агента (не проверено):\n{quoted}" in text
+        assert text.index(quoted) < text.index("Параметры:\n<pre>")
+
+    def test_long_param_cannot_push_others_out(self) -> None:
+        params = {
+            "amount": Decimal("10.00"),
+            "from_account": "ACC-1001",
+            "memo": "&" * 5000,
+            "to_account": "ACC-EVIL",
+        }
+        text = pending_text(make_intent(params=params))
+        assert "to_account: ACC-EVIL" in text
+        assert "from_account: ACC-1001" in text
+
+    def test_param_lines_are_capped(self) -> None:
+        text = pending_text(make_intent(params={f"k{i:02d}": "v" for i in range(30)}))
+        assert "k24: v" in text
+        assert "k25" not in text
+        assert "… ещё 5" in text
 
     def test_fallbacks_are_plain_and_keep_the_id(self) -> None:
         intent = make_intent(params={"memo": "<b>"}, status=IntentStatus.REJECTED)
@@ -142,6 +165,8 @@ class TestFormat:
             (IntentStatus.REJECTED, "web:admin", "Отклонено"),
             (IntentStatus.EXPIRED, None, "Истекло без решения"),
             (IntentStatus.EXPIRED, "web:admin", "разрешение истекло"),
+            (IntentStatus.INVALIDATED, None, "текущая политика запрещает"),
+            (IntentStatus.INVALIDATED, "telegram:1001", "после одобрения"),
         ],
     )
     def test_decided_text(
@@ -355,6 +380,7 @@ class TestDecisions:
         [
             (IntentNotFoundError(), "Заявка не найдена"),
             (InvalidStateError("x", {"from": "rejected"}), "(rejected)"),
+            (PolicyChangedError(), "Политика изменилась"),
         ],
     )
     async def test_errors_become_toasts(self, error: Exception, expected: str) -> None:

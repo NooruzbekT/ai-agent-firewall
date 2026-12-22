@@ -169,7 +169,12 @@ async def test_lists_filter_and_page(gateway: Gateway) -> None:
 async def test_audit_verify(gateway: Gateway) -> None:
     await pending(gateway)
     verify = (await gateway.operator.get("/admin/audit/verify")).json()
-    assert verify == {"valid": True, "checked": len(await gateway.audit()), "broken_at": None}
+    assert verify == {
+        "valid": True,
+        "checked": len(await gateway.audit()),
+        "broken_at": None,
+        "anchor_mismatch": False,
+    }
 
 
 @pytest.mark.parametrize("cursor", ["9" * 20, str(2**63), "-1", "1e3"])

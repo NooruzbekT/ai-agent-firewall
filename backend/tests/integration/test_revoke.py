@@ -34,3 +34,22 @@ async def test_revoke_needs_approved_intent(gateway: Gateway) -> None:
         assert (response.status_code, error_code(response)) == (409, "invalid_state")
     missing = await gateway.operator.post("/admin/intents/int_missing/revoke")
     assert (missing.status_code, error_code(missing)) == (404, "intent_not_found")
+
+
+async def test_revoke_after_human_approval_updates_the_card(gateway: Gateway) -> None:
+    pending = await gateway.preview("bank.transfer", {**TRANSFER, "amount": "2000.00"})
+    intent_id = pending.json()["intent"]["id"]
+    assert (await gateway.operator.post(f"/admin/intents/{intent_id}/approve")).is_success
+    gateway.notifier.decided.clear()
+
+    revoked = await gateway.operator.post(f"/admin/intents/{intent_id}/revoke")
+
+    assert revoked.json()["intent"]["status"] == "invalidated"
+    assert gateway.notifier.decided == [intent_id]
+
+
+async def test_revoke_of_auto_approved_intent_sends_no_card(gateway: Gateway) -> None:
+    intent_id, _ = await approved_transfer(gateway)
+
+    assert (await gateway.operator.post(f"/admin/intents/{intent_id}/revoke")).is_success
+    assert gateway.notifier.decided == []

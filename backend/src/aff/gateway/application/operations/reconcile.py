@@ -7,23 +7,17 @@ from aff.gateway.application.notify import alert_once, notify_safely
 from aff.gateway.application.operations.outcome import Events, apply_outcome, is_conclusive
 from aff.gateway.application.operations.rollback import ALERT_KEY as ROLLBACK_ALERT_KEY
 from aff.gateway.application.policies import PolicyHolder
-from aff.gateway.domain.connectors import (
-    ActionSpec,
-    ExecutionOutcome,
-    ExecutionResult,
-    SimulationResult,
-)
+from aff.gateway.domain.connectors import ExecutionOutcome, ExecutionResult
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
 from aff.gateway.domain.errors import InvalidStateError, OperationNotFoundError
-from aff.gateway.domain.policy.evaluator import evaluate
 from aff.gateway.domain.ports.connector import ConnectorRegistry
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.repositories import OperationFilter
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
-from aff.gateway.domain.services.decision_combiner import combine
+from aff.gateway.domain.services.policy_recheck import blocking_decision
 from aff.gateway.domain.value_objects.decision import Decision
 from aff.gateway.domain.value_objects.enums import OperationStatus
 from aff.shared.jsontypes import JsonObject
@@ -37,8 +31,6 @@ POLICY_BLOCKED_KEY = "reconcile_policy_blocked:"
 STOPPED_KEY = "reconcile_stopped:"
 REPLAY_AFTER_FAILURE = "replay_succeeded_after_failure"
 REPLAY_ALERT_KEY = "alert:replay_after_failure:"
-# Повтор не исполняет действие заново, поэтому shadow run для перепроверки не нужен.
-_NOT_SIMULATED = SimulationResult(ok=True, would_succeed=True)
 
 S = OperationStatus
 
@@ -283,9 +275,13 @@ class ReconcileOperations(_Reconciler):
                 found = self._registry.find_action(operation.action)
                 if found is None or await self._stopped(operation.id):
                     continue
-                tightened = self._tightened(intent, found[1])
-                if tightened is not None:
-                    await self._block(operation, intent, tightened)
+                # Если первая попытка до цели не дошла, повтор исполнил бы действие, которое
+                # политика сейчас не пускает.
+                blocking = blocking_decision(
+                    self._policies.current, intent, human_approved=intent.decided_by is not None
+                )
+                if blocking is not None:
+                    await self._block(operation, intent, blocking)
                     continue
                 result = await self._replay(operation, intent)
                 sent += 1
@@ -296,22 +292,15 @@ class ReconcileOperations(_Reconciler):
             cursor = page.next_cursor
         return changed
 
-    def _tightened(self, intent: Intent, spec: ActionSpec) -> Decision | None:
-        """Политика сейчас строже, чем при одобрении: если первая попытка до цели не дошла,
-        повтор исполнил бы действие, которое сейчас не разрешено."""
-        policy = evaluate(self._policies.current, intent.action, intent.agent_id, intent.params)
-        decision = combine(policy, spec, _NOT_SIMULATED)
-        if decision.effect.severity > intent.decision.effect.severity:
-            return decision
-        return None
-
     async def _block(self, operation: Operation, intent: Intent, decision: Decision) -> None:
         data: JsonObject = {
-            "reason": "policy_blocked",
+            "reason": "reconcile_replay",
             "effect": str(decision.effect),
-            "rules": list(decision.matched_rules),
+            "matched_rules": list(decision.matched_rules),
         }
-        if await self._mark_once(POLICY_BLOCKED_KEY, operation, intent.agent_id, data):
+        if await self._mark_once(
+            POLICY_BLOCKED_KEY, operation, intent.agent_id, data, AuditEventType.POLICY_CHANGED
+        ):
             await self._alert(
                 "Повтор операции остановлен: политика стала строже", operation, "policy_blocked"
             )
@@ -340,7 +329,12 @@ class ReconcileOperations(_Reconciler):
             return await uow.kv.get(STOPPED_KEY + operation_id) is not None
 
     async def _mark_once(
-        self, prefix: str, operation: Operation, agent_id: str, data: JsonObject
+        self,
+        prefix: str,
+        operation: Operation,
+        agent_id: str,
+        data: JsonObject,
+        event: AuditEventType = AuditEventType.OPERATION_UNKNOWN,
     ) -> bool:
         """Отметка и событие журнала — в одной транзакции; False, если отметка уже есть
         или операция успела выйти из `unknown`."""
@@ -352,9 +346,7 @@ class ReconcileOperations(_Reconciler):
             if await uow.kv.get(key) is not None:
                 return False
             await uow.kv.set(key, self._clock.now().isoformat())
-            await _write(
-                self._audit, uow, AuditEventType.OPERATION_UNKNOWN, operation, agent_id, data
-            )
+            await _write(self._audit, uow, event, operation, agent_id, data)
             await uow.commit()
         return True
 

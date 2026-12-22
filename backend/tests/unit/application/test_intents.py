@@ -114,6 +114,7 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
     signer = HmacTokenSigner("secret")
     audit = AuditWriter(clock, ids)
     tokens = TokenService(signer, ids, timedelta(seconds=120))
+    policies = PolicyHolder(StaticPolicy())
     return App(
         uow=uow,
         connector=connector,
@@ -123,7 +124,7 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
             uow=uow,
             registry=registry,
             validator=validator,
-            policies=PolicyHolder(StaticPolicy()),
+            policies=policies,
             tokens=tokens,
             audit=audit,
             notifier=notifier,
@@ -135,13 +136,17 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
             uow=uow,
             registry=registry,
             validator=validator,
+            policies=policies,
             signer=signer,
             audit=audit,
+            notifier=notifier,
             clock=clock,
             ids=ids,
         ),
-        get=GetIntent(uow=uow, tokens=tokens, audit=audit, clock=clock),
-        approve=ApproveIntent(uow=uow, audit=audit, notifier=notifier, clock=clock, tokens=tokens),
+        get=GetIntent(uow=uow, registry=registry, tokens=tokens, audit=audit, clock=clock),
+        approve=ApproveIntent(
+            uow=uow, audit=audit, notifier=notifier, clock=clock, tokens=tokens, policies=policies
+        ),
         reject=RejectIntent(uow=uow, audit=audit, notifier=notifier, clock=clock),
         expire=ExpireStaleIntents(uow=uow, audit=audit, notifier=notifier, clock=clock, batch=2),
     )

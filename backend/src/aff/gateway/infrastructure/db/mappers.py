@@ -87,14 +87,33 @@ def preview_from_json(data: JsonObject) -> Preview:
 
 
 def risk_to_json(risk: RiskAssessment) -> JsonObject:
-    return {"score": risk.score, "level": str(risk.level), "factors": list(risk.factors)}
+    data: dict[str, JsonValue] = {
+        "score": risk.score,
+        "level": str(risk.level),
+        "factors": list(risk.factors),
+    }
+    if risk.agent_score is not None:
+        data["agent_score"] = risk.agent_score
+    if risk.agent_factors is not None:
+        data["agent_factors"] = list(risk.agent_factors)
+    return data
 
 
 def risk_from_json(data: JsonObject) -> RiskAssessment:
-    score = data["score"]
-    if not isinstance(score, int) or isinstance(score, bool):
+    agent_factors = data.get("agent_factors")
+    return RiskAssessment(
+        _score(data["score"]),
+        RiskLevel(str(data["level"])),
+        _strings(data["factors"]),
+        _score(data["agent_score"]) if "agent_score" in data else None,
+        _strings(agent_factors) if agent_factors is not None else None,
+    )
+
+
+def _score(value: JsonValue) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError("risk score must be an integer")
-    return RiskAssessment(score, RiskLevel(str(data["level"])), _strings(data["factors"]))
+    return value
 
 
 def intent_to_row(intent: Intent) -> dict[str, Any]:

@@ -12,6 +12,7 @@ from aff.gateway.domain.ports.repositories import (
     OperationRepository,
     TokenRepository,
 )
+from aff.gateway.domain.services.audit_chain import AuditChain
 from aff.gateway.infrastructure.db.repositories import (
     SqlAuditRepository,
     SqlIntentRepository,
@@ -29,8 +30,11 @@ class SqlUnitOfWork:
     audit: AuditRepository
     kv: KeyValueRepository
 
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], *, read_only: bool) -> None:
+    def __init__(
+        self, sessions: async_sessionmaker[AsyncSession], chain: AuditChain, *, read_only: bool
+    ) -> None:
         self._sessions = sessions
+        self._chain = chain
         self._read_only = read_only
         self._session: AsyncSession | None = None
 
@@ -42,7 +46,7 @@ class SqlUnitOfWork:
         self.intents = SqlIntentRepository(session)
         self.tokens = SqlTokenRepository(session)
         self.operations = SqlOperationRepository(session)
-        self.audit = SqlAuditRepository(session)
+        self.audit = SqlAuditRepository(session, self._chain)
         self.kv = SqlKeyValueRepository(session)
         return self
 
@@ -75,10 +79,11 @@ class SqlUnitOfWork:
 
 
 class SqlUnitOfWorkFactory:
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, chain: AuditChain) -> None:
+        self._chain = chain
         self._sessions = session_factory(engine)
         self._read_sessions = session_factory(engine, read_only=True)
 
     def __call__(self, *, read_only: bool = False) -> SqlUnitOfWork:
         sessions = self._read_sessions if read_only else self._sessions
-        return SqlUnitOfWork(sessions, read_only=read_only)
+        return SqlUnitOfWork(sessions, self._chain, read_only=read_only)

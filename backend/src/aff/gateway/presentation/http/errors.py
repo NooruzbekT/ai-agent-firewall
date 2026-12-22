@@ -34,6 +34,7 @@ STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.TOKEN_ALREADY_USED: 409,
     ErrorCode.TOKEN_REVOKED: 409,
     ErrorCode.PARAMS_MISMATCH: 409,
+    ErrorCode.POLICY_CHANGED: 409,
     ErrorCode.INVALID_STATE: 409,
     ErrorCode.IRREVERSIBLE: 409,
     ErrorCode.STATE_CHANGED: 409,

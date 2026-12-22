@@ -101,6 +101,7 @@ class ActionModel(BaseModel):
     reversibility: Reversibility
     description: str = ""
     risk_hints: dict[str, str | list[str]] = Field(default_factory=dict)
+    agent_fields: list[str] = Field(default_factory=list)
     http: HttpActionModel | None = None
 
 
@@ -231,6 +232,9 @@ def _spec(connector: str, action: str, model: ActionModel) -> ActionSpec:
             raise ManifestError(f"{connector}.{action}: invalid field name {name!r}")
     fields = tuple(parse_field(name, expr) for name, expr in model.params_schema.items())
     _check_hints(f"{connector}.{action}", model)
+    for name in model.agent_fields:
+        if not _NAME_RE.fullmatch(name):
+            raise ManifestError(f"{connector}.{action}: invalid agent field {name!r}")
     _check_http(f"{connector}.{action}", model, {f.name: f for f in fields})
     hints = {k: (v if isinstance(v, str) else tuple(v)) for k, v in model.risk_hints.items()}
     return ActionSpec(
@@ -240,6 +244,7 @@ def _spec(connector: str, action: str, model: ActionModel) -> ActionSpec:
         reversibility=model.reversibility,
         description=model.description,
         risk_hints=hints,
+        agent_fields=frozenset(model.agent_fields),
     )
 
 

@@ -3,13 +3,15 @@ from __future__ import annotations
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.application.notify import notify_safely
+from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.tokens import TokenService, token_event_data
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
-from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
+from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError, PolicyChangedError
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
+from aff.gateway.domain.services.policy_recheck import blocking_decision
 from aff.gateway.domain.value_objects.enums import IntentStatus
 from aff.shared.jsontypes import JsonObject
 
@@ -83,9 +85,11 @@ class ApproveIntent(_Decide):
         notifier: ApprovalNotifier,
         clock: Clock,
         tokens: TokenService,
+        policies: PolicyHolder,
     ) -> None:
         super().__init__(uow=uow, audit=audit, notifier=notifier, clock=clock)
         self._tokens = tokens
+        self._policies = policies
 
     async def __call__(
         self, intent_id: str, *, by: str, request_id: str | None = None
@@ -93,6 +97,32 @@ class ApproveIntent(_Decide):
         async with self._uow() as uow:
             intent = await self._load_pending(uow, intent_id, by, request_id)
             now = self._clock.now()
+            # До перепроверки: уже решённую заявку перепроверка закрыла бы, не отозвав токен.
+            intent.ensure_can_move(IntentStatus.APPROVED)
+            # Заявку ставили по прежней политике: человек не может одобрить то, что теперь
+            # запрещено.
+            blocking = blocking_decision(self._policies.current, intent, human_approved=True)
+            if blocking is not None:
+                details: JsonObject = {
+                    "intent_id": intent.id,
+                    "effect": str(blocking.effect),
+                    "matched_rules": list(blocking.matched_rules),
+                }
+                intent.invalidate(now)
+                await uow.intents.save(intent)
+                await self._write(
+                    uow,
+                    intent,
+                    AuditEventType.POLICY_CHANGED,
+                    GATEWAY_ACTOR,
+                    {**details, "by": by},
+                    request_id,
+                )
+                await uow.commit()
+                await notify_safely(
+                    self._notifier.notify_decided(intent), "decided", intent_id=intent.id
+                )
+                raise PolicyChangedError(details=details)
             intent.approve(by, now)
             token = self._tokens.new_token(intent, now)
             await uow.intents.save(intent)

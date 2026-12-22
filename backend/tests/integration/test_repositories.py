@@ -34,6 +34,7 @@ from aff.gateway.infrastructure.db.session import create_engine, session_factory
 from aff.gateway.infrastructure.db.telegram_messages import SqlTelegramMessages
 from aff.gateway.infrastructure.db.uow import SqlUnitOfWorkFactory
 from tests.fakes.system import DEFAULT_NOW
+from tests.fakes.uow import TEST_AUDIT_CHAIN
 
 TRANSFER = ActionName("bank", "transfer")
 
@@ -48,7 +49,7 @@ def db_url(tmp_path: Path) -> str:
 @pytest.fixture
 async def uow(db_url: str) -> AsyncIterator[SqlUnitOfWorkFactory]:
     engine = create_engine(db_url)
-    yield SqlUnitOfWorkFactory(engine)
+    yield SqlUnitOfWorkFactory(engine, TEST_AUDIT_CHAIN)
     await engine.dispose()
 
 

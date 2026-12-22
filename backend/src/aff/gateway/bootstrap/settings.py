@@ -49,12 +49,20 @@ def parse_chat_ids(raw: str) -> frozenset[int]:
     return frozenset(ids)
 
 
+# Ключ журнала живёт дольше токенов: подбор слабого ключа даёт право переписать историю.
+MIN_AUDIT_SECRET = 32
+
+
 class GatewaySettings(BaseSettings):
     """Base URL и ключи коннекторов здесь не задаются: манифест называет переменные окружения."""
 
-    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+    # Иначе ValidationError печатает сырые значения env (input_value) мимо SecretStr.
+    model_config = SettingsConfigDict(
+        extra="ignore", case_sensitive=False, hide_input_in_errors=True
+    )
 
     token_secret: SecretStr
+    audit_secret: SecretStr
     token_ttl_seconds: int = Field(default=120, gt=0)
     approval_ttl_seconds: int = Field(default=600, gt=0)
     agent_api_keys: SecretStr
@@ -62,6 +70,8 @@ class GatewaySettings(BaseSettings):
     gateway_signing_secret: SecretStr = SecretStr("")
     demo_mode: bool = False
     gateway_database_url: str = "sqlite+aiosqlite:///data/gateway.db"
+    audit_anchor_path: Path = Path("data/audit-anchors.log")
+    audit_anchor_interval_seconds: float = Field(default=60.0, gt=0)
     policies_path: Path = Path("config/policies.yaml")
     connectors_dir: Path = Path("config/connectors")
     connector_timeout_seconds: float = Field(default=5.0, gt=0)
@@ -77,11 +87,18 @@ class GatewaySettings(BaseSettings):
     # 0 — без сводок в Telegram; события всё равно пишутся в журнал.
     bypass_alert_interval_seconds: float = Field(default=300.0, ge=0)
 
-    @field_validator("token_secret", "admin_api_key")
+    @field_validator("token_secret", "audit_secret", "admin_api_key")
     @classmethod
     def _not_empty(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value():
             raise ValueError("must not be empty")
+        return value
+
+    @field_validator("audit_secret")
+    @classmethod
+    def _audit_key_strength(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < MIN_AUDIT_SECRET:
+            raise ValueError(f"must be at least {MIN_AUDIT_SECRET} characters")
         return value
 
     @field_validator("agent_api_keys")
@@ -102,6 +119,19 @@ class GatewaySettings(BaseSettings):
         # Иначе агент мог бы одобрять собственные заявки.
         if self.admin_api_key.get_secret_value() in self.agent_keys():
             raise ValueError("ADMIN_API_KEY must differ from every AGENT_API_KEYS key")
+        return self
+
+    @model_validator(mode="after")
+    def _audit_key_is_separate(self) -> GatewaySettings:
+        # Утечка любого другого секрета не должна позволять переписать журнал.
+        others = {
+            self.token_secret.get_secret_value(),
+            self.admin_api_key.get_secret_value(),
+            self.gateway_signing_secret.get_secret_value(),
+            *self.agent_keys(),
+        }
+        if self.audit_secret.get_secret_value() in others:
+            raise ValueError("AUDIT_SECRET must differ from every other secret")
         return self
 
     @model_validator(mode="after")

@@ -26,6 +26,7 @@ MAX_ID = 64
 MAX_REASON = 300
 MAX_LIST = 300
 MAX_PARAMS = 1000
+MAX_PARAM_LINES = 25
 MAX_DIFF_LINES = 8
 MAX_PATH = 60
 MAX_VALUE = 60
@@ -79,13 +80,24 @@ def _plain(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _params(params: Mapping[str, object]) -> str:
+    """Строка на параметр, у каждой своя доля бюджета: длинное значение одного поля не может
+    вытолкнуть другое (например, получателя перевода) за обрезку."""
+    items = sorted(params.items())
+    shown = items[:MAX_PARAM_LINES]
+    share = MAX_PARAMS // max(len(shown), 1)
+    lines = [_clip(f"{_clip(key, MAX_ID)}: {_plain(value)}", share - 1) for key, value in shown]
+    if len(items) > len(shown):
+        lines.append(f"… ещё {len(items) - len(shown)}")
+    return escape("\n".join(lines))
+
+
 def _time(at: datetime | None) -> str:
     return at.strftime("%Y-%m-%d %H:%M:%S UTC") if at else "—"
 
 
 def _body(intent: Intent) -> list[str]:
     risk = intent.risk
-    params = json.dumps(intent.params, ensure_ascii=False, indent=1, sort_keys=True, default=_plain)
     lines = [
         f"Действие: <code>{_safe(str(intent.action), MAX_ID)}</code>",
         f"Агент: <code>{_safe(intent.agent_id, MAX_ID)}</code>",
@@ -96,8 +108,11 @@ def _body(intent: Intent) -> list[str]:
     if intent.decision.matched_rules:
         lines.append("Правила: " + _safe(", ".join(intent.decision.matched_rules), MAX_LIST))
     if intent.reason:
-        lines.append("Обоснование агента: " + _safe(intent.reason, MAX_REASON))
-    lines.append(f"Параметры:\n<pre>{_safe(params, MAX_PARAMS)}</pre>")
+        lines.append(
+            "Обоснование агента (не проверено):\n"
+            f"<blockquote>{_safe(intent.reason, MAX_REASON)}</blockquote>"
+        )
+    lines.append(f"Параметры:\n<pre>{_params(intent.params)}</pre>")
     diff = intent.preview.diff
     if diff:
         shown = [
@@ -131,6 +146,16 @@ def _outcome(intent: Intent) -> tuple[str, str]:
             return "⌛ Одобрено, но не использовано: разрешение истекло", who
         case IntentStatus.EXPIRED:
             return "⌛ Истекло без решения", _time(intent.updated_at)
+        # Из pending заявку закрывает только перепроверка политики на approve.
+        case IntentStatus.INVALIDATED if intent.decided_by:
+            return (
+                "⛔ Закрыто после одобрения: изменились политика или параметры либо токен отозван",
+                who,
+            )
+        case IntentStatus.INVALIDATED:
+            return "⛔ Закрыто шлюзом: текущая политика запрещает действие", _time(
+                intent.updated_at
+            )
         case _:
             return f"📌 Статус: {intent.status}", _time(intent.updated_at)
 

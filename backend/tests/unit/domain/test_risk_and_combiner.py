@@ -17,7 +17,7 @@ from aff.gateway.domain.services.risk_scorer import RiskContext, score
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Decision, Effect
 from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
-from aff.gateway.domain.value_objects.risk import RiskLevel
+from aff.gateway.domain.value_objects.risk import RiskAssessment, RiskLevel
 from aff.shared.jsontypes import JsonObject
 
 TRANSFER_SPEC = ActionSpec(
@@ -100,6 +100,26 @@ class TestRiskScorer:
         )
         risk = score(spec, transfer("9000"), sim("100.00", would_succeed=False), RiskContext(False))
         assert risk.score == 100
+
+
+class TestAgentView:
+    def test_balance_share_is_left_out(self) -> None:
+        risk = score(TRANSFER_SPEC, transfer("9000"), sim("10000.00"))
+        assert "amount is 90% of source balance" in risk.factors
+
+        assert risk.agent_score == 25
+        assert risk.agent_level is RiskLevel.MEDIUM
+        assert risk.factors_for_agent == ("amount above 1000", "amount above 5000")
+
+    @pytest.mark.parametrize("balance", ["10000.00", "1000000.00", "0.00"])
+    def test_agent_view_does_not_depend_on_the_balance(self, balance: str) -> None:
+        """Иначе подбором суммы через preview агент восстановил бы остаток."""
+        risk = score(TRANSFER_SPEC, transfer("250"), sim(balance))
+        assert (risk.agent_score, risk.factors_for_agent) == (0, ())
+
+    def test_without_agent_view_full_assessment_is_used(self) -> None:
+        risk = RiskAssessment.of(30, ("amount above 1000",))
+        assert (risk.agent_level, risk.factors_for_agent) == (RiskLevel.MEDIUM, risk.factors)
 
 
 class TestCombiner:

@@ -22,11 +22,16 @@ from aff.gateway.domain.connectors import ActionSpec, FieldSpec, FieldType
 from aff.gateway.domain.errors import InvalidParamsError, field_errors
 from aff.shared.jsontypes import JsonObject
 from aff.shared.money import parse_money
+from aff.shared.text import visible_text
 
 MAX_STR = 256
 MAX_LIST = 50
 
-_Str = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_STR)]
+_Str = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_STR),
+    AfterValidator(visible_text),
+]
 _Money = Annotated[Decimal, BeforeValidator(parse_money)]
 
 
