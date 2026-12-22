@@ -154,6 +154,9 @@ async def _gateway(
     changes: dict[str, Any],
 ) -> AsyncIterator[Gateway]:
     telegram_session: BaseSession | None = changes.pop("telegram_session", None)
+    # Сторонний коннектор: его переменные окружения и транспорт к его моку.
+    extra_env: dict[str, str] = changes.pop("extra_env", {})
+    extra_transports: dict[str, httpx2.AsyncBaseTransport] = changes.pop("extra_transports", {})
     bank = make_service("bank", require_signature=True)
     crm = make_service("crm", require_signature=True)
     policies_path = tmp_path / "policies.yaml"
@@ -181,6 +184,7 @@ async def _gateway(
         "BANK_API_KEY": bank.api_key,
         "CRM_BASE_URL": crm.base_url,
         "CRM_API_KEY": crm.api_key,
+        **extra_env,
     }
     notifier = FakeNotifier()
     plugs = {"bank": Plug(bank.transport()), "crm": Plug(crm.transport())}
@@ -189,7 +193,7 @@ async def _gateway(
         clock=clock,
         ids=ids,
         notifier=None if telegram_session else notifier,
-        transports=dict(plugs),
+        transports={**plugs, **extra_transports},
         telegram_session=telegram_session,
     )
     app = create_app(settings, env=env, overrides=overrides)
