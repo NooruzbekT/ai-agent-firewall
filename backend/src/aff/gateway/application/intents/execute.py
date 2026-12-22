@@ -6,6 +6,8 @@ from datetime import datetime
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext, ExecuteCommand, ExecuteResult
+from aff.gateway.application.notify import notify_safely
+from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.domain.connectors import ActionSpec, ExecutionOutcome, ExecutionResult
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
@@ -17,6 +19,7 @@ from aff.gateway.domain.errors import (
     IntentNotFoundError,
     InvalidParamsError,
     ParamsMismatchError,
+    PolicyChangedError,
     TokenAlreadyUsedError,
     TokenIntentMismatchError,
     TokenInvalidError,
@@ -25,19 +28,22 @@ from aff.gateway.domain.errors import (
     UpstreamError,
 )
 from aff.gateway.domain.ports.connector import ConnectorPort, ConnectorRegistry
+from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.params_validator import ParamsValidator
 from aff.gateway.domain.ports.system import Clock, IdGenerator
 from aff.gateway.domain.ports.token_signer import TokenSigner
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
+from aff.gateway.domain.services.policy_recheck import blocking_decision
 from aff.gateway.domain.value_objects.enums import IntentStatus
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from aff.shared.ids import IdPrefix
-from aff.shared.jsontypes import JsonObject
+from aff.shared.jsontypes import JsonObject, JsonValue
 from aff.shared.logging import get_logger
 
 ENDPOINT = "execute"
 UNAVAILABLE = "connector_unavailable"
 PARAMS_MISMATCH_REASON = "params_mismatch"
+POLICY_CHANGED_REASON = "policy_changed"
 FINISH_DELAYS = (0.2, 1.0, 3.0)
 
 _log = get_logger(__name__)
@@ -58,13 +64,17 @@ class ExecuteIntent:
         uow: UnitOfWorkFactory,
         registry: ConnectorRegistry,
         validator: ParamsValidator,
+        policies: PolicyHolder,
         signer: TokenSigner,
         audit: AuditWriter,
+        notifier: ApprovalNotifier,
         clock: Clock,
         ids: IdGenerator,
     ) -> None:
         self._uow = uow
+        self._notifier = notifier
         self._registry = registry
+        self._policies = policies
         self._validator = validator
         self._signer = signer
         self._audit = audit
@@ -81,7 +91,7 @@ class ExecuteIntent:
             if result.error == UNAVAILABLE:
                 raise ConnectorUnavailableError(details=details)
             raise UpstreamError(f"Target system rejected the operation: {result.error}", details)
-        return ExecuteResult(operation)
+        return ExecuteResult(operation, authorized.spec.agent_fields)
 
     async def _authorize(self, ctx: AgentContext, cmd: ExecuteCommand) -> _Authorized:
         async with self._uow() as uow:
@@ -92,6 +102,8 @@ class ExecuteIntent:
                 # сохраниться.
                 await self._record_rejection(uow, ctx, cmd, exc)
                 await uow.commit()
+                if isinstance(exc, ParamsMismatchError | PolicyChangedError):
+                    await self._notify_invalidated(cmd.intent_id)
                 raise
             intent, operation = authorized.intent, authorized.operation
             await self._audit.agent_request(
@@ -109,6 +121,15 @@ class ExecuteIntent:
             )
             await uow.commit()
         return authorized
+
+    async def _notify_invalidated(self, intent_id: str) -> None:
+        """Карточку одобренной человеком заявки иначе так и оставило бы «Одобрено»."""
+        async with self._uow(read_only=True) as uow:
+            intent = await uow.intents.get(intent_id)
+        if intent is not None and intent.status is IntentStatus.INVALIDATED and intent.decided_by:
+            await notify_safely(
+                self._notifier.notify_decided(intent), "decided", intent_id=intent.id
+            )
 
     async def _check(self, uow: UnitOfWork, ctx: AgentContext, cmd: ExecuteCommand) -> _Authorized:
         if not cmd.token:
@@ -146,6 +167,22 @@ class ExecuteIntent:
 
         # После проверок токена: token_revoked / token_expired приоритетнее invalid_state.
         intent.assert_executable()
+        # Политику могли ужесточить после выдачи токена.
+        blocking = blocking_decision(
+            self._policies.current, intent, human_approved=intent.decided_by is not None
+        )
+        if blocking is not None:
+            token.revoke(POLICY_CHANGED_REASON)
+            await uow.tokens.save(token)
+            intent.invalidate(now)
+            await uow.intents.save(intent)
+            raise PolicyChangedError(
+                details={
+                    "intent_id": intent.id,
+                    "effect": str(blocking.effect),
+                    "matched_rules": list(blocking.matched_rules),
+                }
+            )
         if not await uow.tokens.consume(token.jti, now):
             raise TokenAlreadyUsedError(details={"jti": token.jti, "intent_id": intent.id})
         intent.start_execution(now)
@@ -191,11 +228,16 @@ class ExecuteIntent:
         await self._audit.agent_request(
             uow, ctx, ENDPOINT, str(exc.code), data={"action": cmd.action}, intent_id=intent_id
         )
-        details: JsonObject = {"reason": str(exc.code), "intent_id": cmd.intent_id}
+        details: dict[str, JsonValue] = {"reason": str(exc.code), "intent_id": cmd.intent_id}
         if isinstance(exc, TokenAlreadyUsedError):
             events = [AuditEventType.TOKEN_REUSE_ATTEMPT]
         elif isinstance(exc, ParamsMismatchError):
             events = [AuditEventType.PARAMS_MISMATCH, AuditEventType.TOKEN_REVOKED]
+        elif isinstance(exc, PolicyChangedError):
+            details["effect"] = str(exc.details["effect"])
+            rules = exc.details.get("matched_rules")
+            details["matched_rules"] = [str(r) for r in rules] if isinstance(rules, list) else []
+            events = [AuditEventType.POLICY_CHANGED, AuditEventType.TOKEN_REVOKED]
         else:
             events = [AuditEventType.TOKEN_REJECTED]
         for event in events:

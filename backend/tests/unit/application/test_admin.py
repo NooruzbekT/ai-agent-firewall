@@ -11,6 +11,7 @@ from aff.gateway.application.admin.policies import PolicyAdmin
 from aff.gateway.application.admin.queries import AdminQueries
 from aff.gateway.application.admin.summary import GetSummary
 from aff.gateway.application.audit import ADMIN_ACTOR, AuditWriter
+from aff.gateway.application.audit_integrity import AuditIntegrity
 from aff.gateway.application.catalog import ActionCatalog
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.domain.entities.audit_event import AuditEventType
@@ -30,7 +31,7 @@ from aff.gateway.infrastructure.connectors.schema_builder import PydanticParamsV
 from aff.shared.jsontypes import JsonObject
 from tests.fakes.connectors import FakeConnector
 from tests.fakes.system import FixedClock, SeqIdGenerator
-from tests.fakes.uow import InMemoryUnitOfWorkFactory
+from tests.fakes.uow import TEST_AUDIT_CHAIN, InMemoryAnchorStore, InMemoryUnitOfWorkFactory
 
 
 @dataclass
@@ -64,6 +65,15 @@ class DemoConnector(FakeConnector):
 
     async def reset(self) -> None:
         self.modes.append("none")
+
+
+def integrity(uow: InMemoryUnitOfWorkFactory) -> AuditIntegrity:
+    return AuditIntegrity(
+        uow=uow,
+        chain=TEST_AUDIT_CHAIN,
+        anchors=InMemoryAnchorStore.with_genesis(),
+        clock=FixedClock(),
+    )
 
 
 def audit() -> AuditWriter:
@@ -150,7 +160,8 @@ class TestReads:
                 ReadableConnector("c", ()),
             ]
         )
-        summary = await GetSummary(uow=InMemoryUnitOfWorkFactory(), registry=registry)()
+        uow = InMemoryUnitOfWorkFactory()
+        summary = await GetSummary(uow=uow, registry=registry, integrity=integrity(uow))()
         assert [(r.connector, r.error) for r in summary.resources] == [
             ("a", "connector_unavailable"),
             ("b", "error:RuntimeError"),
@@ -169,7 +180,9 @@ class TestReads:
                     await writer.write(tx, AuditEventType.AGENT_REQUEST, actor="agent:x", data={})
                     await tx.commit()
 
-        summary = GetSummary(uow=uow, registry=InMemoryConnectorRegistry([]))
+        summary = GetSummary(
+            uow=uow, registry=InMemoryConnectorRegistry([]), integrity=integrity(uow)
+        )
         await append(2)
         assert (await summary()).audit.checked == 2
 
@@ -178,7 +191,7 @@ class TestReads:
         await append(1)
         latest = (await summary()).audit
         assert (latest.valid, latest.checked) == (True, 3)
-        assert not (await AdminQueries(uow=uow).verify_audit()).valid
+        assert not (await AdminQueries(uow=uow, integrity=integrity(uow)).verify_audit()).valid
 
         await append(1)
         last = uow.store.audit[3]

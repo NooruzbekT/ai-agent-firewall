@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 
 from aff.gateway.application.auth import RecordAuthFailure
 from aff.gateway.application.dto import IntentResult
-from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
+from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError, PolicyChangedError
 from aff.gateway.infrastructure.notifications.telegram.format import APPROVE, parse_callback
 from aff.shared.logging import get_logger
 
@@ -72,6 +72,8 @@ class TelegramDecisions:
             await decide(intent_id, by=f"telegram:{user_id}")
         except IntentNotFoundError:
             return "Заявка не найдена", True
+        except PolicyChangedError:
+            return "Политика изменилась: эта заявка теперь запрещена и закрыта", True
         except InvalidStateError as exc:
             status = exc.details.get("status") or exc.details.get("from") or "решена"
             return f"Заявка уже не ждёт решения ({status})", True

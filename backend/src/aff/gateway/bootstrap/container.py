@@ -15,6 +15,7 @@ from aff.gateway.application.admin.policies import PolicyAdmin
 from aff.gateway.application.admin.queries import AdminQueries
 from aff.gateway.application.admin.summary import GetSummary
 from aff.gateway.application.audit import AuditWriter
+from aff.gateway.application.audit_integrity import AuditIntegrity
 from aff.gateway.application.auth import (
     AdminAuthenticator,
     AgentAuthenticator,
@@ -33,6 +34,8 @@ from aff.gateway.bootstrap.settings import GatewaySettings
 from aff.gateway.domain.policy.lint import schema_warnings
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock, IdGenerator
+from aff.gateway.domain.services.audit_chain import AuditChain
+from aff.gateway.infrastructure.audit_anchors import FileAuditAnchorStore
 from aff.gateway.infrastructure.background.scheduler import PeriodicJob, Scheduler
 from aff.gateway.infrastructure.connectors.factory import (
     ClosableConnector,
@@ -82,7 +85,14 @@ class Container:
         self.ids: IdGenerator = overrides.ids or UlidIdGenerator()
 
         self.engine = create_engine(settings.gateway_database_url)
-        self.uow = SqlUnitOfWorkFactory(self.engine)
+        self.audit_chain = AuditChain(settings.audit_secret.get_secret_value())
+        self.uow = SqlUnitOfWorkFactory(self.engine, self.audit_chain)
+        self.audit_integrity = AuditIntegrity(
+            uow=self.uow,
+            chain=self.audit_chain,
+            anchors=FileAuditAnchorStore(settings.audit_anchor_path),
+            clock=self.clock,
+        )
 
         token = settings.telegram_bot_token.get_secret_value()
         self.bot: Bot | None = None
@@ -144,13 +154,19 @@ class Container:
             uow=self.uow,
             registry=self.registry,
             validator=self.validator,
+            policies=self.policies,
             signer=self.signer,
             audit=self.audit,
+            notifier=self.notifier,
             clock=self.clock,
             ids=self.ids,
         )
         self.get_intent = GetIntent(
-            uow=self.uow, tokens=self.tokens, audit=self.audit, clock=self.clock
+            uow=self.uow,
+            registry=self.registry,
+            tokens=self.tokens,
+            audit=self.audit,
+            clock=self.clock,
         )
         self.approve_intent = ApproveIntent(
             uow=self.uow,
@@ -158,6 +174,7 @@ class Container:
             notifier=self.notifier,
             clock=self.clock,
             tokens=self.tokens,
+            policies=self.policies,
         )
         self.reject_intent = RejectIntent(
             uow=self.uow, audit=self.audit, notifier=self.notifier, clock=self.clock
@@ -170,8 +187,10 @@ class Container:
         )
 
         self.admin_authenticator = AdminAuthenticator(settings.admin_api_key.get_secret_value())
-        self.admin_queries = AdminQueries(uow=self.uow)
-        self.get_summary = GetSummary(uow=self.uow, registry=self.registry)
+        self.admin_queries = AdminQueries(uow=self.uow, integrity=self.audit_integrity)
+        self.get_summary = GetSummary(
+            uow=self.uow, registry=self.registry, integrity=self.audit_integrity
+        )
         self.list_connectors = ListConnectors(
             registry=self.registry, catalog=self.catalog, demo_mode=settings.demo_mode
         )
@@ -193,13 +212,23 @@ class Container:
             self.telegram_bot = TelegramBotRunner(self.bot, build_dispatcher(decisions))
 
         self.scheduler = Scheduler(
-            [PeriodicJob("expire_intents", settings.expire_interval_seconds, self.expire_intents)]
+            [
+                PeriodicJob(
+                    "expire_intents", settings.expire_interval_seconds, self.expire_intents
+                ),
+                PeriodicJob(
+                    "anchor_audit",
+                    settings.audit_anchor_interval_seconds,
+                    self.audit_integrity.anchor,
+                ),
+            ]
             if settings.background_jobs
             else []
         )
 
     async def startup(self) -> None:
         await asyncio.to_thread(upgrade, self.settings.gateway_database_url)
+        await self.audit_integrity.start()
         if self.telegram_notifier is not None:
             self.telegram_notifier.start()
         if self.telegram_bot is not None:

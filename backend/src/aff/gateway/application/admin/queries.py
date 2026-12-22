@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from aff.gateway.application.audit_integrity import AuditIntegrity
 from aff.gateway.domain.entities.audit_event import AuditRecord, ChainVerification
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
@@ -24,8 +25,9 @@ class IntentDetails:
 class AdminQueries:
     """Только чтение для дашборда; в аудит не пишется: ничего не меняет."""
 
-    def __init__(self, *, uow: UnitOfWorkFactory) -> None:
+    def __init__(self, *, uow: UnitOfWorkFactory, integrity: AuditIntegrity) -> None:
         self._uow = uow
+        self._integrity = integrity
 
     async def list_intents(self, flt: IntentFilter, cursor: str | None, limit: int) -> Page[Intent]:
         async with self._uow(read_only=True) as uow:
@@ -51,5 +53,4 @@ class AdminQueries:
             return await uow.audit.list(flt, cursor, limit)
 
     async def verify_audit(self) -> ChainVerification:
-        async with self._uow(read_only=True) as uow:
-            return await uow.audit.verify()
+        return await self._integrity.verify()

@@ -72,7 +72,7 @@ async def execute_intent(
     result = await services.execute_intent(agent, command)
     if result.operation.status is OperationStatus.UNKNOWN:
         response.status_code = status.HTTP_202_ACCEPTED
-    return ExecuteResponse(operation=OperationView.of(result.operation))
+    return ExecuteResponse(operation=OperationView.of(result.operation, result.agent_fields))
 
 
 @router.get("/actions", name=ACTIONS_ENDPOINT)

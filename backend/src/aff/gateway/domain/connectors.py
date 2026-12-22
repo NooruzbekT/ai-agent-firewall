@@ -50,6 +50,8 @@ class ActionSpec:
     reversibility: Reversibility
     description: str = ""
     risk_hints: Mapping[str, str | tuple[str, ...]] = field(default_factory=dict)
+    # Поля состояния цели, значения которых видит агент; пусто — не видит ни одного.
+    agent_fields: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         names = [f.name for f in self.fields]

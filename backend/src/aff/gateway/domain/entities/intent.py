@@ -20,7 +20,7 @@ S = IntentStatus
 
 # Статусы, которых нет в таблице, терминальные.
 INTENT_TRANSITIONS: dict[IntentStatus, frozenset[IntentStatus]] = {
-    S.PENDING_APPROVAL: frozenset({S.APPROVED, S.REJECTED, S.EXPIRED}),
+    S.PENDING_APPROVAL: frozenset({S.APPROVED, S.REJECTED, S.EXPIRED, S.INVALIDATED}),
     S.APPROVED: frozenset({S.EXECUTING, S.INVALIDATED, S.EXPIRED}),
     S.EXECUTING: frozenset({S.EXECUTED, S.FAILED, S.UNKNOWN}),
     S.UNKNOWN: frozenset({S.EXECUTED, S.FAILED}),
@@ -93,12 +93,15 @@ class Intent:
     def can_transition(self, to: IntentStatus) -> bool:
         return to in INTENT_TRANSITIONS.get(self.status, frozenset())
 
-    def _transition(self, to: IntentStatus, at: datetime) -> None:
+    def ensure_can_move(self, to: IntentStatus) -> None:
         if not self.can_transition(to):
             raise InvalidStateError(
                 f"Intent cannot move from {self.status} to {to}",
                 {"intent_id": self.id, "from": str(self.status), "to": str(to)},
             )
+
+    def _transition(self, to: IntentStatus, at: datetime) -> None:
+        self.ensure_can_move(to)
         self.status = to
         self.updated_at = at
 

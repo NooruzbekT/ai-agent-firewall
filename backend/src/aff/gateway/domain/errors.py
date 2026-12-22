@@ -21,6 +21,7 @@ class ErrorCode(StrEnum):
     TOKEN_ALREADY_USED = "token_already_used"
     TOKEN_REVOKED = "token_revoked"
     PARAMS_MISMATCH = "params_mismatch"
+    POLICY_CHANGED = "policy_changed"
     INVALID_STATE = "invalid_state"
     IRREVERSIBLE = "irreversible"
     CONNECTOR_UNAVAILABLE = "connector_unavailable"
@@ -130,6 +131,11 @@ class TokenRevokedError(DomainError):
 class ParamsMismatchError(DomainError):
     code = ErrorCode.PARAMS_MISMATCH
     default_message = "Parameters differ from the approved intent"
+
+
+class PolicyChangedError(DomainError):
+    code = ErrorCode.POLICY_CHANGED
+    default_message = "The current policy no longer allows this intent"
 
 
 class InvalidStateError(DomainError):

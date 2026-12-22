@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from aff.gateway.domain.connectors import FieldType
+from aff.gateway.domain.connectors import ActionSpec, FieldSpec, FieldType
 from aff.gateway.domain.errors import InvalidParamsError
+from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
 from aff.gateway.infrastructure.connectors.manifest import (
     ManifestError,
@@ -76,12 +77,15 @@ class TestManifest:
         memo = specs["transfer"].get_field("memo")
         assert memo is not None
         assert not memo.required
+        assert all(s.agent_fields == frozenset() for s in specs.values())
 
     def test_crm_manifest(self) -> None:
         manifest = load_manifest(CONFIG / "crm.yaml")
         specs = {s.name.action: s for s in manifest.specs}
         assert all(s.simulation is Simulation.SNAPSHOT for s in specs.values())
         assert specs["export_customers"].hint_list("pii_values") == ("email", "phone")
+        assert specs["update_customer"].agent_fields == {"id", "tier", "deleted_at", "updated_at"}
+        assert not {"name", "email", "phone", "notes"} & specs["delete_customer"].agent_fields
 
     @pytest.mark.parametrize(
         "data",
@@ -98,6 +102,8 @@ class TestManifest:
             minimal(risk_hints={"amount_field": "sum"}),
             minimal(risk_hints={"amount_field": ["amount"]}),
             minimal(risk_hints={"pii_values": "email"}),
+            minimal(agent_fields=["Balance"]),
+            minimal(agent_fields="balance"),
         ],
     )
     def test_invalid(self, data: object) -> None:
@@ -125,6 +131,20 @@ def validate(action: str, raw: dict[str, object]) -> JsonObject:
 
 
 class TestParamsValidator:
+    @pytest.mark.parametrize("item", ["ok\u202e", "\x01", "a\u200bb", "a\u3164"])
+    def test_rejects_invisible_chars_in_list_items(self, item: str) -> None:
+        spec = ActionSpec(
+            name=ActionName("svc", "tag"),
+            fields=(FieldSpec("tags", FieldType.STR_LIST),),
+            simulation=Simulation.NONE,
+            reversibility=Reversibility.COMPENSATABLE,
+        )
+        with pytest.raises(InvalidParamsError) as exc_info:
+            PydanticParamsValidator().validate(spec, {"tags": ["fine", item]})
+        errors = exc_info.value.details["errors"]
+        assert isinstance(errors, list)
+        assert {e["field"] for e in errors} == {"tags.1"}
+
     def test_normalizes(self) -> None:
         result = validate(
             "bank.transfer", {"from_account": " ACC-1001 ", "to_account": "ACC-1002", "amount": 250}
@@ -164,7 +184,45 @@ class TestParamsValidator:
             ("bank.close_account", {"account": 1001}, "account"),
             ("crm.export_customers", {"destination": "s", "fields": []}, "fields"),
             ("crm.export_customers", {"destination": "s", "fields": "email"}, "fields"),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B", "amount": "1", "memo": "a\x01b"},
+                "memo",
+            ),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B\u202e", "amount": "1"},
+                "to_account",
+            ),
+            (
+                "bank.transfer",
+                {"from_account": "A\u200b", "to_account": "B", "amount": "1"},
+                "from_account",
+            ),
+            ("crm.update_customer", {"customer_id": "C", "phone": "1\n2"}, "phone"),
+            ("crm.export_customers", {"destination": "s\x7f", "fields": ["id"]}, "destination"),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B", "amount": "1", "memo": "a\u3164b"},
+                "memo",
+            ),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B", "amount": "1", "memo": "a\u034fb"},
+                "memo",
+            ),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B", "amount": "1", "memo": "a\u2800b"},
+                "memo",
+            ),
+            (
+                "bank.transfer",
+                {"from_account": "A", "to_account": "B", "amount": "1", "memo": "a\ufe0fb"},
+                "memo",
+            ),
         ],
+        ids=lambda v: repr(v)[:40] if isinstance(v, str) else None,
     )
     def test_rejects(self, action: str, raw: dict[str, object], field: str) -> None:
         with pytest.raises(InvalidParamsError) as exc_info:

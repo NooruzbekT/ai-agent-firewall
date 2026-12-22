@@ -46,7 +46,9 @@ def test_all_mandatory_audit_events_defined() -> None:
         "rollback_completed", "rollback_failed", "bypass_attempt_blocked", "shadow_failed",
         "operation_unknown", "connector_unavailable", "policy_reloaded",
     }  # fmt: skip
-    extensions = {"operation_started", "intent_expired", "chaos_changed", "demo_reset"}
+    extensions = {
+        "operation_started", "intent_expired", "chaos_changed", "demo_reset", "policy_changed",
+    }  # fmt: skip
     assert {str(e) for e in AuditEventType} == mandatory | extensions
 
 

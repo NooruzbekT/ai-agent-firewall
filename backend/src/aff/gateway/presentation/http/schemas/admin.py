@@ -83,10 +83,16 @@ class AuditVerifyView(BaseModel):
     valid: bool
     checked: int
     broken_at: int | None = None
+    anchor_mismatch: bool = False
 
     @classmethod
     def of(cls, result: ChainVerification) -> AuditVerifyView:
-        return cls(valid=result.valid, checked=result.checked, broken_at=result.broken_at)
+        return cls(
+            valid=result.valid,
+            checked=result.checked,
+            broken_at=result.broken_at,
+            anchor_mismatch=result.anchor_mismatch,
+        )
 
 
 class ConditionView(BaseModel):

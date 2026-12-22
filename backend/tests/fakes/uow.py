@@ -9,6 +9,7 @@ from types import TracebackType
 from typing import Self
 
 from aff.gateway.domain.entities.audit_event import (
+    AuditAnchor,
     AuditEvent,
     AuditRecord,
     ChainHead,
@@ -29,9 +30,10 @@ from aff.gateway.domain.ports.repositories import (
     Page,
     TokenRepository,
 )
-from aff.gateway.domain.services.audit_chain import GENESIS_HASH, seal, verify_chain
+from aff.gateway.domain.services.audit_chain import GENESIS_HASH, AuditChain
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
+from tests.fakes.system import DEFAULT_NOW
 
 
 @dataclass
@@ -166,13 +168,18 @@ class _Operations:
         )
 
 
+TEST_AUDIT_CHAIN = AuditChain("test-audit-secret")
+
+
 class _Audit:
     def __init__(self, store: Store) -> None:
         self._s = store
 
     async def append(self, event: AuditEvent) -> AuditRecord:
         last = self._s.audit[-1] if self._s.audit else None
-        record = seal(last.seq + 1 if last else 1, event, last.hash if last else GENESIS_HASH)
+        record = TEST_AUDIT_CHAIN.seal(
+            last.seq + 1 if last else 1, event, last.hash if last else GENESIS_HASH
+        )
         self._s.audit.append(record)
         return record
 
@@ -201,7 +208,14 @@ class _Audit:
 
     async def verify(self, after: ChainHead | None = None) -> ChainVerification:
         start = after.seq if after else 0
-        return verify_chain([r for r in self._s.audit if r.seq > start], after)
+        return TEST_AUDIT_CHAIN.verify([r for r in self._s.audit if r.seq > start], after)
+
+    async def head(self) -> tuple[int, str] | None:
+        last = self._s.audit[-1] if self._s.audit else None
+        return (last.seq, last.hash) if last else None
+
+    async def hash_at(self, seq: int) -> str | None:
+        return next((r.hash for r in self._s.audit if r.seq == seq), None)
 
 
 class _KeyValue:
@@ -275,3 +289,18 @@ class InMemoryUnitOfWorkFactory:
 
     def events(self) -> list[str]:
         return [str(r.event.event) for r in self.store.audit]
+
+
+class InMemoryAnchorStore:
+    def __init__(self, *anchors: AuditAnchor) -> None:
+        self.anchors: list[AuditAnchor] = list(anchors)
+
+    @classmethod
+    def with_genesis(cls) -> InMemoryAnchorStore:
+        return cls(TEST_AUDIT_CHAIN.genesis_anchor(DEFAULT_NOW))
+
+    async def latest(self) -> AuditAnchor | None:
+        return self.anchors[-1] if self.anchors else None
+
+    async def append(self, anchor: AuditAnchor) -> None:
+        self.anchors.append(anchor)

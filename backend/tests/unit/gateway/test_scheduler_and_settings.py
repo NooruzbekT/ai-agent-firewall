@@ -8,6 +8,8 @@ from pydantic import SecretStr, ValidationError
 from aff.gateway.bootstrap.settings import GatewaySettings, parse_chat_ids
 from aff.gateway.infrastructure.background.scheduler import PeriodicJob, Scheduler
 
+AUDIT = "a" * 32
+
 
 class TestScheduler:
     async def test_failing_run_does_not_stop_the_job(self) -> None:
@@ -58,6 +60,7 @@ def test_admin_key_must_differ_from_agent_keys() -> None:
     with pytest.raises(ValidationError, match="ADMIN_API_KEY must differ"):
         GatewaySettings(
             token_secret=SecretStr("t"),
+            audit_secret=SecretStr(AUDIT),
             agent_api_keys=SecretStr("ops:shared,other"),
             admin_api_key=SecretStr("shared"),
         )
@@ -75,7 +78,62 @@ class TestTelegramSettings:
         with pytest.raises(ValidationError):
             GatewaySettings(
                 token_secret=SecretStr("t"),
+                audit_secret=SecretStr(AUDIT),
                 agent_api_keys=SecretStr("k"),
                 admin_api_key=SecretStr("a"),
                 telegram_admin_chat_ids=raw,
             )
+
+
+def test_settings_errors_do_not_echo_secrets() -> None:
+    with pytest.raises(ValidationError) as exc:
+        GatewaySettings(
+            token_secret=SecretStr("t"),
+            audit_secret=SecretStr(AUDIT),
+            agent_api_keys=SecretStr("a:k1,:LEAKED-AGENT-KEY"),
+            admin_api_key=SecretStr("adm"),
+        )
+    assert "LEAKED-AGENT-KEY" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["token_secret", "admin_api_key", "gateway_signing_secret", "agent_api_keys"],
+)
+def test_audit_secret_must_differ_from_every_other_secret(other: str) -> None:
+    secret = "s" * 40
+    values = {
+        "token_secret": "t",
+        "agent_api_keys": "k",
+        "admin_api_key": "a",
+        "gateway_signing_secret": "g",
+        other: secret,
+    }
+    with pytest.raises(ValidationError, match="AUDIT_SECRET must differ") as exc:
+        GatewaySettings.model_validate(
+            {"audit_secret": SecretStr(secret)} | {k: SecretStr(v) for k, v in values.items()}
+        )
+    assert secret not in str(exc.value)
+
+
+@pytest.mark.parametrize("weak", ["", "change-me-three", "x" * 31])
+def test_weak_audit_secret_is_rejected(weak: str) -> None:
+    with pytest.raises(ValidationError, match="audit_secret") as exc:
+        GatewaySettings(
+            token_secret=SecretStr("t"),
+            audit_secret=SecretStr(weak),
+            agent_api_keys=SecretStr("k"),
+            admin_api_key=SecretStr("a"),
+        )
+    assert weak not in str(exc.value) or not weak
+
+
+def test_anchor_interval_must_be_positive() -> None:
+    with pytest.raises(ValidationError, match="audit_anchor_interval_seconds"):
+        GatewaySettings(
+            token_secret=SecretStr("t"),
+            audit_secret=SecretStr(AUDIT),
+            agent_api_keys=SecretStr("k"),
+            admin_api_key=SecretStr("a"),
+            audit_anchor_interval_seconds=0,
+        )

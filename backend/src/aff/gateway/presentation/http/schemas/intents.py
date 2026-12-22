@@ -8,12 +8,16 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
+from aff.gateway.domain.services.redaction import redact_object, visible_diff
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.shared.crypto import canonical_json
+from aff.shared.text import visible_line
 
 MAX_REASON = 2000
 MAX_PARAM_KEYS = 64
+# Кто из людей одобрил, агенту знать незачем: это идентификатор оператора.
+AGENT_DECIDED_BY = "human"
 
 
 def _canonicalizable(params: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -28,13 +32,16 @@ def _canonicalizable(params: dict[str, JsonValue]) -> dict[str, JsonValue]:
 Params = Annotated[
     dict[str, JsonValue], Field(max_length=MAX_PARAM_KEYS), AfterValidator(_canonicalizable)
 ]
+# Обоснование выводится в карточку подтверждения: переводы строк нарисовали бы там
+# поддельный блок «Параметры».
+Reason = Annotated[str, Field(max_length=MAX_REASON), AfterValidator(visible_line)]
 
 
 class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Annotated[str, Field(min_length=1, max_length=129)]
     params: Params = Field(default_factory=dict)
-    reason: Annotated[str | None, Field(max_length=MAX_REASON)] = None
+    reason: Reason | None = None
 
 
 class ExecuteRequest(BaseModel):
@@ -73,7 +80,7 @@ class PreviewView(BaseModel):
 
 
 class RiskView(BaseModel):
-    score: Annotated[int, Field(ge=0, le=100)]
+    score: Annotated[int, Field(ge=0, le=100)] | None = None
     level: Literal["low", "medium", "high", "critical"]
     factors: list[str]
 
@@ -95,8 +102,21 @@ class IntentView(BaseModel):
     expires_at: datetime | None = None
 
     @classmethod
-    def of(cls, intent: Intent) -> IntentView:
+    def of(cls, intent: Intent, agent_fields: frozenset[str] | None = None) -> IntentView:
+        """`agent_fields=None` — полный вид для человека; иначе значения состояния цели вне
+        набора скрыты, score и доля остатка не отдаются (ответы агенту)."""
         preview = intent.preview
+        before, after, diff = preview.before, preview.after, preview.diff
+        risk = intent.risk
+        score: int | None = risk.score
+        level, factors = risk.level, risk.factors
+        decided_by = intent.decided_by
+        if agent_fields is not None:
+            before = redact_object(before, agent_fields)
+            after = redact_object(after, agent_fields)
+            diff = visible_diff(diff, agent_fields)
+            score, level, factors = None, risk.agent_level, risk.factors_for_agent
+            decided_by = AGENT_DECIDED_BY if decided_by is not None else None
         return cls.model_validate(
             {
                 "id": intent.id,
@@ -114,28 +134,28 @@ class IntentView(BaseModel):
                     "reversibility": str(preview.reversibility),
                     "would_succeed": preview.would_succeed,
                     "effects": {
-                        "before": jsonable(preview.before),
-                        "after": jsonable(preview.after),
+                        "before": jsonable(before),
+                        "after": jsonable(after),
                         "diff": [
                             {
                                 "path": d.path,
                                 "before": jsonable(d.before),
                                 "after": jsonable(d.after),
                             }
-                            for d in preview.diff
+                            for d in diff
                         ],
                     },
                     "error": preview.error,
                 },
                 "risk": {
-                    "score": intent.risk.score,
-                    "level": str(intent.risk.level),
-                    "factors": list(intent.risk.factors),
+                    "score": score,
+                    "level": str(level),
+                    "factors": list(factors),
                 },
                 "reason": intent.reason,
                 "created_at": intent.created_at,
                 "updated_at": intent.updated_at,
-                "decided_by": intent.decided_by,
+                "decided_by": decided_by,
                 "decided_at": intent.decided_at,
                 "expires_at": intent.expires_at,
             }
@@ -151,7 +171,7 @@ class PreviewResponse(BaseModel):
     def of(cls, result: IntentResult) -> PreviewResponse:
         token = result.token
         return cls(
-            intent=IntentView.of(result.intent),
+            intent=IntentView.of(result.intent, result.agent_fields),
             token=token.value if token else None,
             token_expires_at=token.expires_at if token else None,
         )
@@ -169,7 +189,13 @@ class OperationView(BaseModel):
     rolled_back_at: datetime | None = None
 
     @classmethod
-    def of(cls, operation: Operation) -> OperationView:
+    def of(cls, operation: Operation, agent_fields: frozenset[str] | None = None) -> OperationView:
+        """`agent_fields` — как у `IntentView.of`: ответ и итог компенсации приходят от цели."""
+        result, compensation = operation.result, operation.compensation_result
+        if agent_fields is not None:
+            result = redact_object(result, agent_fields)
+            if compensation is not None:
+                compensation = redact_object(compensation, agent_fields)
         return cls.model_validate(
             {
                 "id": operation.id,
@@ -177,8 +203,8 @@ class OperationView(BaseModel):
                 "action": str(operation.action),
                 "params": jsonable(operation.params),
                 "status": str(operation.status),
-                "result": jsonable(operation.result) if operation.result else None,
-                "compensation": jsonable(operation.compensation_result),
+                "result": jsonable(result) if result else None,
+                "compensation": jsonable(compensation),
                 "executed_at": operation.executed_at,
                 "rolled_back_at": operation.rolled_back_at,
             }

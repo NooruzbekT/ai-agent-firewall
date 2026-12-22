@@ -32,6 +32,7 @@ class AuditEventType(StrEnum):
     OPERATION_UNKNOWN = "operation_unknown"
     CONNECTOR_UNAVAILABLE = "connector_unavailable"
     POLICY_RELOADED = "policy_reloaded"
+    POLICY_CHANGED = "policy_changed"
     OPERATION_STARTED = "operation_started"
     INTENT_EXPIRED = "intent_expired"
     CHAOS_CHANGED = "chaos_changed"
@@ -76,3 +77,14 @@ class ChainVerification:
     checked: int
     broken_at: int | None = None
     head: ChainHead | None = None
+    anchor_mismatch: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AuditAnchor:
+    """Голова цепочки, сохранённая вне БД журнала; `mac` — HMAC ключом журнала."""
+
+    seq: int
+    hash: str
+    at: datetime
+    mac: str

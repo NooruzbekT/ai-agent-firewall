@@ -14,6 +14,7 @@ BALANCE_FROM = "balance_from"
 COUNTERPARTY_FIELD = "counterparty_field"
 PII_FIELD = "pii_field"
 PII_VALUES = "pii_values"
+_SOURCE_BALANCE = "of source balance"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,7 @@ def score(
 
     points = 0
     factors: list[str] = []
+    private_points = 0
 
     amount_field = spec.hint(AMOUNT_FIELD)
     amount = _decimal(params.get(amount_field)) if amount_field else None
@@ -85,7 +87,8 @@ def score(
             share_points = int((share * w.balance_share_max).to_integral_value())
             if share_points:
                 points += share_points
-                factors.append(f"amount is {int(share * 100)}% of source balance")
+                private_points += share_points
+                factors.append(f"amount is {int(share * 100)}% {_SOURCE_BALANCE}")
         if amount > w.large_amount:
             points += w.large_amount_points
             factors.append(f"amount above {w.large_amount}")
@@ -117,4 +120,9 @@ def score(
         points += w.would_fail_points
         factors.append("simulation predicts failure")
 
-    return RiskAssessment.of(points, tuple(factors))
+    return RiskAssessment.of(
+        points,
+        tuple(factors),
+        agent_score=points - private_points,
+        agent_factors=tuple(f for f in factors if not f.endswith(_SOURCE_BALANCE)),
+    )
