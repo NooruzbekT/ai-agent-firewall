@@ -6,6 +6,7 @@ from pydantic import SecretStr
 
 from tests.fakes.telegram import BOT_TOKEN, FakeSession
 from tests.integration.conftest import TRANSFER, Gateway, GatewayFactory
+from tests.integration.test_bypass import bypass
 
 ADMIN = 1001
 BIG_TRANSFER = {**TRANSFER, "amount": "2000.00"}
@@ -122,3 +123,38 @@ async def test_press_on_overdue_request_expires_it(make_gateway: GatewayFactory)
     assert "Истекло без решения" in edit.text
     intent = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()["intent"]
     assert intent["status"] == "expired"
+
+
+async def test_bypass_summary_is_silent_and_details_come_on_request(
+    make_gateway: GatewayFactory,
+) -> None:
+    session = FakeSession()
+    gateway = await telegram_gateway(make_gateway, session)
+    await bypass(gateway.bank)
+
+    await gateway.container.sync_security_events()
+    (summary,) = await session.eventually(SendMessage)
+    assert summary.disable_notification is True
+    assert "Новые попытки обхода шлюза: 1" in summary.text
+
+    await session.updates.put(press(1, "bypass:show"))
+    details = (await session.eventually(SendMessage, count=2))[1]
+    assert (details.chat_id, details.disable_notification) == (ADMIN, True)
+    assert "missing_api_key" in details.text
+    (answer,) = await session.eventually(AnswerCallbackQuery)
+    assert answer.show_alert is False
+
+
+async def test_details_ask_to_open_the_chat_if_the_bot_is_blocked(
+    make_gateway: GatewayFactory,
+) -> None:
+    session = FakeSession(forbidden=frozenset({ADMIN}))
+    gateway = await telegram_gateway(make_gateway, session)
+    await bypass(gateway.bank)
+    await gateway.container.sync_security_events()
+
+    await session.updates.put(press(1, "bypass:show"))
+    (answer,) = await session.eventually(AnswerCallbackQuery)
+
+    assert answer.show_alert is True
+    assert "/start" in answer.text

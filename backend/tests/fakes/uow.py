@@ -273,8 +273,11 @@ class InMemoryUnitOfWorkFactory:
         self.store = Store()
         self.commits = 0
         self.failing_commits = 0
+        self.write_opens = 0
 
     def __call__(self, *, read_only: bool = False) -> InMemoryUnitOfWork:
+        if not read_only:
+            self.write_opens += 1
         return InMemoryUnitOfWork(self, read_only=read_only)
 
     def events(self) -> list[str]:

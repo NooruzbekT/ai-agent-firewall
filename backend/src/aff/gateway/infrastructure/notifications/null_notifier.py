@@ -16,3 +16,6 @@ class NullNotifier:
 
     async def notify_alert(self, message: str, details: Mapping[str, object]) -> None:
         return None
+
+    async def notify_bypass(self, counts: Mapping[str, int]) -> None:
+        return None

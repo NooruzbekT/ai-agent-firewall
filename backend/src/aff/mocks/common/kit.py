@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 
-from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict
+from starlette.concurrency import run_in_threadpool
 
 from aff.mocks.common.auth import check_bearer
 from aff.mocks.common.chaos import (
@@ -24,6 +25,7 @@ from aff.mocks.common.signature import check_signature
 
 type Seed = Callable[[sqlite3.Connection], None]
 
+# На роутерах, а не на приложении: лимит приложения срабатывал бы раньше проверки ключа.
 MAX_BODY_BYTES = 64 * 1024
 
 
@@ -106,7 +108,11 @@ class MockKit:
         self.guard = guard
 
     def business_router(self) -> APIRouter:
-        return APIRouter(dependencies=[Depends(self.guard)], route_class=ChaosRoute)
+        return APIRouter(
+            dependencies=[Depends(self.guard)],
+            route_class=ChaosRoute,
+            max_body_size=MAX_BODY_BYTES,
+        )
 
     def reset(self, conn: sqlite3.Connection) -> None:
         """Nonce переживают сброс: иначе недавно подписанные запросы можно было бы повторить."""
@@ -118,7 +124,7 @@ class MockKit:
 
     def system_router(self, service: str) -> APIRouter:
         db = self.db
-        public = APIRouter()
+        public = APIRouter(max_body_size=MAX_BODY_BYTES)
         system = APIRouter(dependencies=[Depends(self.authenticate)])
 
         @public.get("/health")
@@ -155,3 +161,27 @@ class MockKit:
         app.add_exception_handler(MockError, mock_error_handler)
         app.add_exception_handler(RequestValidationError, validation_error_handler)
         app.include_router(self.system_router(service))
+        app.middleware("http")(self._bearer_first)
+
+    async def _bearer_first(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Ключ проверяется до разбора тела: иначе запрос без ключа с битым JSON или телом
+        больше лимита получил бы 422/413 и не попал в журнал безопасности."""
+        app = request.app
+        if request.url.path in {"/health", app.docs_url, app.redoc_url, app.openapi_url}:
+            return await call_next(request)
+        settings = app.dependency_overrides.get(self.get_settings, self.get_settings)()
+        try:
+            await run_in_threadpool(self._check_bearer, request, settings)
+        except MockError as exc:
+            return await mock_error_handler(request, exc)
+        return await call_next(request)
+
+    def _check_bearer(self, request: Request, settings: MockSettings) -> None:
+        ensure_database(settings.db_path, self._schema, self._seed)
+        conn = connect(settings.db_path)
+        try:
+            check_bearer(conn, request, settings)
+        finally:
+            conn.close()

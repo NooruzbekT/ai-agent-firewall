@@ -107,10 +107,11 @@ class FakeSession(BaseSession):
     def of(self, kind: type[TelegramMethod[Any]]) -> list[Any]:
         return [c for c in self.calls if isinstance(c, kind)]
 
-    async def eventually(self, kind: type[TelegramMethod[Any]], seconds: float = 3.0) -> list[Any]:
-        """Ждёт хотя бы одного вызова `kind`."""
+    async def eventually(
+        self, kind: type[TelegramMethod[Any]], seconds: float = 3.0, count: int = 1
+    ) -> list[Any]:
         async with asyncio.timeout(seconds):
-            while not (calls := self.of(kind)):
+            while len(calls := self.of(kind)) < count:
                 self._recorded.clear()
                 await self._recorded.wait()
         return calls

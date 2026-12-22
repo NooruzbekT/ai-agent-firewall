@@ -73,6 +73,9 @@ class GatewaySettings(BaseSettings):
     reconcile_interval_seconds: float = Field(default=10.0, gt=0)
     reconcile_stuck_after_seconds: float = Field(default=60.0, gt=0)
     reconcile_max_age_seconds: float = Field(default=600.0, gt=0)
+    security_events_interval_seconds: float = Field(default=5.0, gt=0)
+    # 0 — без сводок в Telegram; события всё равно пишутся в журнал.
+    bypass_alert_interval_seconds: float = Field(default=300.0, ge=0)
 
     @field_validator("token_secret", "admin_api_key")
     @classmethod

@@ -11,6 +11,7 @@ import pytest
 from aff.gateway.infrastructure.connectors.auth import BearerAuth, ChainAuth, HmacGatewaySignature
 from aff.mocks.common.chaos import COMPENSATION_HEADER
 from aff.mocks.common.idempotency import IDEMPOTENCY_HEADER, REPLAYED_HEADER
+from aff.mocks.common.kit import MAX_BODY_BYTES
 from tests.support.mocks import SIGNING_SECRET, MockService, ServiceFactory, client_for
 
 
@@ -97,6 +98,47 @@ async def test_rejected_access_is_logged(
     assert [(e["reason"], e["method"], e["path"]) for e in events] == [
         (reason, "GET", f"{routes.read}?probe=1")
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"{not json", b'{"x": "' + b"a" * (MAX_BODY_BYTES + 1) + b'"}'],
+    ids=["broken-json", "too-large"],
+)
+async def test_key_is_checked_before_the_body(
+    service: MockService, client: httpx2.AsyncClient, routes: Routes, body: bytes
+) -> None:
+    headers = {"Content-Type": "application/json"}
+    async with client_for(service, auth=False, headers=headers) as anon:
+        response = await anon.request(routes.write_method, routes.write_path, content=body)
+
+    assert response.status_code == 401
+    events = await security_events(client)
+    assert [(e["reason"], e["path"]) for e in events] == [("missing_api_key", routes.write_path)]
+
+
+async def test_body_errors_with_valid_key_are_not_security_events(
+    client: httpx2.AsyncClient, routes: Routes
+) -> None:
+    response = await client.request(
+        routes.write_method,
+        routes.write_path,
+        content=b"{not json",
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert await security_events(client) == []
+
+
+async def test_body_limit_still_applies_with_valid_key(
+    client: httpx2.AsyncClient, routes: Routes
+) -> None:
+    body = b'{"x": "' + b"a" * (MAX_BODY_BYTES + 1) + b'"}'
+    headers = {"Content-Type": "application/json"}
+    for method, path in ((routes.write_method, routes.write_path), ("POST", "/_chaos")):
+        response = await client.request(method, path, content=body, headers=headers)
+        assert response.status_code == 413, path
 
 
 async def test_system_routes_need_auth(service: MockService) -> None:

@@ -2,21 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import (
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+    TelegramUnauthorizedError,
+)
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
 from aff.gateway.application.auth import RecordAuthFailure
 from aff.gateway.application.dto import IntentResult
+from aff.gateway.domain.entities.audit_event import AuditRecord
 from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
 from aff.gateway.infrastructure.notifications.telegram.format import APPROVE, parse_callback
+from aff.gateway.infrastructure.notifications.telegram.security import (
+    SHOW_BYPASS,
+    bypass_details,
+)
 from aff.shared.logging import get_logger
 
 _log = get_logger(__name__)
@@ -33,8 +42,12 @@ class Decide(Protocol):
     async def __call__(self, intent_id: str, *, by: str) -> IntentResult: ...
 
 
+class RecentBypass(Protocol):
+    async def __call__(self) -> Sequence[AuditRecord]: ...
+
+
 class TelegramDecisions:
-    """Нажатия кнопок -> ApproveIntent / RejectIntent; решать могут только перечисленные админы."""
+    """Решения по заявкам и просмотр попыток обхода; только для перечисленных админов."""
 
     def __init__(
         self,
@@ -42,11 +55,13 @@ class TelegramDecisions:
         approve: Decide,
         reject: Decide,
         record_auth_failure: RecordAuthFailure,
+        recent_bypass: RecentBypass,
         admin_ids: Iterable[int],
     ) -> None:
         self._approve = approve
         self._reject = reject
         self._record_auth_failure = record_auth_failure
+        self._recent_bypass = recent_bypass
         self._admins = frozenset(admin_ids)
 
     def is_admin(self, user_id: int) -> bool:
@@ -77,6 +92,18 @@ class TelegramDecisions:
             return f"Заявка уже не ждёт решения ({status})", True
         return ("Одобрено" if decision == APPROVE else "Отклонено"), False
 
+    async def bypass_details(self, user_id: int) -> str | None:
+        """Текст для личного чата админа; None — нет прав."""
+        if not self.is_admin(user_id):
+            await self._record_auth_failure(
+                method="TELEGRAM",
+                path="callback:bypass",
+                reason="not_admin",
+                subject=f"telegram:{user_id}",
+            )
+            return None
+        return bypass_details(await self._recent_bypass())
+
     def whoami(self, user_id: int) -> str:
         role = (
             "вы администратор: заявки придут сюда"
@@ -97,10 +124,35 @@ def build_dispatcher(decisions: TelegramDecisions) -> Dispatcher:
             text, alert = "Ошибка шлюза, попробуйте ещё раз", True
         await callback.answer(text, show_alert=alert)
 
+    async def on_show_bypass(callback: CallbackQuery, bot: Bot) -> None:
+        user_id = callback.from_user.id
+        text, alert = "", False
+        try:
+            details = await decisions.bypass_details(user_id)
+            if details is None:
+                text, alert = "Нет прав на просмотр", True
+            else:
+                # Ответ на нажатие ограничен 200 символами, поэтому список — отдельным
+                # сообщением; личный чат админа совпадает с его id (TELEGRAM_ADMIN_CHAT_IDS).
+                await bot.send_message(user_id, details, disable_notification=True)
+        except TelegramRetryAfter as exc:
+            text, alert = (
+                f"Telegram ограничил частоту, повторите через {exc.retry_after} сек.",
+                True,
+            )
+        except TelegramForbiddenError:
+            text, alert = "Напишите боту /start в личном чате и нажмите снова", True
+        except Exception:
+            _log.exception("telegram_callback_failed")
+            text, alert = "Ошибка шлюза, попробуйте ещё раз", True
+        await callback.answer(text or None, show_alert=alert)
+
     async def on_whoami(message: Message) -> None:
         if message.from_user is not None:
             await message.answer(decisions.whoami(message.from_user.id))
 
+    # До on_callback: тот без фильтра перехватил бы и эту кнопку.
+    router.callback_query.register(on_show_bypass, F.data == SHOW_BYPASS)
     router.callback_query.register(on_callback)
     router.message.register(on_whoami, CommandStart())
     router.message.register(on_whoami, Command("id"))

@@ -28,6 +28,10 @@ class Scheduler:
         self._jobs = tuple(jobs)
         self._tasks: list[asyncio.Task[None]] = []
 
+    @property
+    def jobs(self) -> tuple[PeriodicJob, ...]:
+        return self._jobs
+
     def start(self) -> None:
         if self._tasks:
             return

@@ -13,7 +13,7 @@ from aff.mocks.common.idempotency import (
     request_fingerprint,
     run_idempotent,
 )
-from aff.mocks.common.kit import MAX_BODY_BYTES, MockKit
+from aff.mocks.common.kit import MockKit
 from aff.mocks.common.security_events import request_target
 from aff.mocks.common.settings import MockSettings, load_settings
 from aff.mocks.crm import repository as repo
@@ -118,6 +118,6 @@ def list_exports(conn: DbDep) -> JSONResponse:
     return JSONResponse({"items": repo.list_exports(conn)})
 
 
-app = FastAPI(title=SERVICE, max_body_size=MAX_BODY_BYTES)
+app = FastAPI(title=SERVICE)
 kit.install(app, SERVICE)
 app.include_router(router)

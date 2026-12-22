@@ -17,6 +17,7 @@ from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from aff.gateway.application.audit import AuditWriter
 from aff.gateway.application.auth import RecordAuthFailure
 from aff.gateway.application.dto import IntentResult
+from aff.gateway.application.security_events import RecentBypassAttempts
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
 from aff.gateway.domain.value_objects.action_name import ActionName
@@ -323,6 +324,7 @@ def decisions_for(fake: Decisions, uow: InMemoryUnitOfWorkFactory) -> TelegramDe
         approve=fake.decider("approve"),
         reject=fake.decider("reject"),
         record_auth_failure=RecordAuthFailure(uow, audit),
+        recent_bypass=RecentBypassAttempts(uow),
         admin_ids=[ADMIN],
     )
 

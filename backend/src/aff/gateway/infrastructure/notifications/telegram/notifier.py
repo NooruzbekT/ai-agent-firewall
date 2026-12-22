@@ -20,6 +20,10 @@ from aff.gateway.infrastructure.notifications.telegram.format import (
     pending_fallback,
     pending_text,
 )
+from aff.gateway.infrastructure.notifications.telegram.security import (
+    bypass_keyboard,
+    bypass_text,
+)
 from aff.shared.logging import get_logger
 
 _log = get_logger(__name__)
@@ -38,10 +42,11 @@ class MessageStore(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class _Job:
-    kind: Literal["pending", "decided", "alert"]
+    kind: Literal["pending", "decided", "alert", "bypass"]
     intent: Intent | None = None
     message: str = ""
     details: Mapping[str, object] | None = None
+    counts: Mapping[str, int] | None = None
 
 
 class TelegramNotifier:
@@ -72,6 +77,9 @@ class TelegramNotifier:
 
     async def notify_alert(self, message: str, details: Mapping[str, object]) -> None:
         self._put(_Job("alert", message=message, details=dict(details)))
+
+    async def notify_bypass(self, counts: Mapping[str, int]) -> None:
+        self._put(_Job("bypass", counts=dict(counts)))
 
     def start(self) -> None:
         if not self._chats:
@@ -115,6 +123,8 @@ class TelegramNotifier:
             await self._edit_decided(job.intent)
         elif job.kind == "alert":
             await self._send_alert(job.message, dict(job.details or {}))
+        elif job.kind == "bypass":
+            await self._send_bypass(job.counts or {})
 
     async def _send_pending(self, intent: Intent) -> None:
         markup = keyboard(intent.id)
@@ -151,6 +161,7 @@ class TelegramNotifier:
         *,
         markup: InlineKeyboardMarkup | None = None,
         plain: bool = False,
+        silent: bool = False,
     ) -> Message:
         return await _rate_limited(
             lambda: self._bot.send_message(
@@ -158,6 +169,8 @@ class TelegramNotifier:
                 text,
                 reply_markup=markup,
                 parse_mode=None if plain else Default("parse_mode"),
+                # None, а не False: поле не попадает в запрос.
+                disable_notification=silent or None,
             )
         )
 
@@ -179,6 +192,15 @@ class TelegramNotifier:
                 await self._send(chat_id, text)
             except Exception:
                 _log.exception("telegram_alert_failed", chat_id=chat_id)
+
+    async def _send_bypass(self, counts: Mapping[str, int]) -> None:
+        # Без звука — см. ApprovalNotifier.notify_bypass.
+        text = bypass_text(counts)
+        for chat_id in self._chats:
+            try:
+                await self._send(chat_id, text, markup=bypass_keyboard(), silent=True)
+            except Exception:
+                _log.exception("telegram_bypass_failed", chat_id=chat_id)
 
 
 async def _rate_limited[T](call: Callable[[], Awaitable[T]]) -> T:

@@ -36,8 +36,11 @@ GRACE_SECONDS = 10
 def _start(name: str, app: str, port: int) -> subprocess.Popen[bytes]:
     print(f"  {name:<10} http://127.0.0.1:{port}")
     command = [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)]
+    # Прокси нет: иначе uvicorn поверит X-Forwarded-For от локального клиента, и попытку
+    # обхода можно приписать любому адресу.
+    options = ["--env-file", str(ENV_FILE), "--no-proxy-headers"]
     return subprocess.Popen(
-        [*command, "--env-file", str(ENV_FILE)], cwd=BACKEND, env={**os.environ, **LOCAL_URLS}
+        [*command, *options], cwd=BACKEND, env={**os.environ, **LOCAL_URLS}
     )
 
 

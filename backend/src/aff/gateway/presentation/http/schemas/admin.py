@@ -191,6 +191,7 @@ class CountersView(BaseModel):
     agent_requests: int
     intents: dict[IntentStatus, int]
     operations: dict[OperationStatus, int]
+    bypass_attempts: int = 0
 
 
 class ResourceView(BaseModel):
@@ -213,6 +214,7 @@ class SummaryView(BaseModel):
                 agent_requests=summary.agent_requests,
                 intents={s: summary.intents.get(s, 0) for s in IntentStatus},
                 operations={s: summary.operations.get(s, 0) for s in OperationStatus},
+                bypass_attempts=summary.bypass_attempts,
             ),
             resources=[
                 ResourceView(

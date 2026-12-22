@@ -70,6 +70,7 @@ class FakeNotifier:
     pending: list[str] = field(default_factory=list)
     decided: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
+    bypass: list[dict[str, int]] = field(default_factory=list)
     fail: bool = False
 
     async def notify_pending(self, intent: Intent) -> None:
@@ -83,6 +84,10 @@ class FakeNotifier:
     async def notify_alert(self, message: str, details: Mapping[str, object]) -> None:
         self._maybe_fail()
         self.alerts.append(message)
+
+    async def notify_bypass(self, counts: Mapping[str, int]) -> None:
+        self._maybe_fail()
+        self.bypass.append(dict(counts))
 
     def _maybe_fail(self) -> None:
         if self.fail:

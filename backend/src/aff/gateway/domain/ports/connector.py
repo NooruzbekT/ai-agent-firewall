@@ -42,7 +42,9 @@ class ConnectorPort(Protocol):
 class SecurityEventSource(Protocol):
     """Необязательный: для целевых систем с журналом отклонённых обращений."""
 
-    async def fetch_security_events(self, after_id: str | None) -> Sequence[SecurityEvent]: ...
+    async def fetch_security_events(self, after_id: str | None) -> Sequence[SecurityEvent]:
+        """Страница событий строго после `after_id`, по возрастанию id."""
+        ...
 
 
 @runtime_checkable

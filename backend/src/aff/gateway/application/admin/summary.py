@@ -32,6 +32,7 @@ class Summary:
     operations: Mapping[OperationStatus, int]
     audit: ChainVerification
     resources: tuple[ResourceSnapshot, ...]
+    bypass_attempts: int = 0
 
 
 class GetSummary:
@@ -48,6 +49,9 @@ class GetSummary:
     async def __call__(self) -> Summary:
         async with self._uow(read_only=True) as uow:
             requests = await uow.audit.count(AuditFilter(events=(AuditEventType.AGENT_REQUEST,)))
+            bypass = await uow.audit.count(
+                AuditFilter(events=(AuditEventType.BYPASS_ATTEMPT_BLOCKED,))
+            )
             intents = await uow.intents.count_by_status()
             operations = await uow.operations.count_by_status()
             audit = await uow.audit.verify(after=self._checkpoint)
@@ -60,7 +64,9 @@ class GetSummary:
                 for name in (r.name for r in reader.resources())
             )
         )
-        return Summary(requests, intents, operations, audit, tuple(resources))
+        return Summary(
+            requests, intents, operations, audit, tuple(resources), bypass_attempts=bypass
+        )
 
     def _advance(self, audit: ChainVerification) -> None:
         head, current = audit.head, self._checkpoint

@@ -31,6 +31,7 @@ from aff.gateway.application.intents.revoke import RevokeIntent
 from aff.gateway.application.operations.reconcile import ReconcileOperation, ReconcileOperations
 from aff.gateway.application.operations.rollback import RollbackOperation
 from aff.gateway.application.policies import PolicyHolder
+from aff.gateway.application.security_events import RecentBypassAttempts, SyncSecurityEvents
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import GatewaySettings
 from aff.gateway.domain.policy.lint import schema_warnings
@@ -197,6 +198,17 @@ class Container:
             notifier=self.notifier,
             clock=self.clock,
         )
+        alert_every = settings.bypass_alert_interval_seconds
+        if isinstance(self.notifier, NullNotifier):
+            alert_every = 0
+        self.sync_security_events = SyncSecurityEvents(
+            uow=self.uow,
+            registry=self.registry,
+            audit=self.audit,
+            notifier=self.notifier,
+            clock=self.clock,
+            alert_every=timedelta(seconds=alert_every) if alert_every else None,
+        )
 
         self.admin_authenticator = AdminAuthenticator(settings.admin_api_key.get_secret_value())
         self.admin_queries = AdminQueries(uow=self.uow)
@@ -217,6 +229,7 @@ class Container:
                 approve=self.approve_intent,
                 reject=self.reject_intent,
                 record_auth_failure=self.record_auth_failure,
+                recent_bypass=RecentBypassAttempts(self.uow),
                 admin_ids=settings.admin_chat_ids(),
             )
             self.telegram_bot = TelegramBotRunner(self.bot, build_dispatcher(decisions))
@@ -230,6 +243,11 @@ class Container:
                     "reconcile_operations",
                     settings.reconcile_interval_seconds,
                     self.reconcile_operations,
+                ),
+                PeriodicJob(
+                    "sync_security_events",
+                    settings.security_events_interval_seconds,
+                    self.sync_security_events,
                 ),
             ]
             if settings.background_jobs
