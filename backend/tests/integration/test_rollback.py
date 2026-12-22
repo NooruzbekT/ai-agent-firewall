@@ -378,3 +378,38 @@ async def test_agent_rollback_hides_target_data(gateway: Gateway) -> None:
         "/admin/operations", params={"intent_id": operation["intent_id"]}
     )
     assert email in by_operator.text
+
+
+async def test_rollback_journal_keeps_paths_not_values(gateway: Gateway) -> None:
+    async with gateway.admin(gateway.crm) as admin:
+        email: str = (await admin.get("/customers/CUS-1002")).json()["email"]
+    operation = await upgraded_customer(gateway)
+
+    assert (await rollback(gateway, operation["id"])).status_code == 200
+
+    (record,) = [r for r in await gateway.audit() if r.event.event == "rollback_completed"]
+    changed = record.event.data["changed"]
+    assert isinstance(changed, list)
+    assert "CUS-1002.tier" in changed
+    assert set(record.event.data) == {"changed"}
+    assert email not in str(record.event.data)
+    assert "gold" not in str(record.event.data)
+
+
+async def test_agent_cannot_restore_limit_that_now_needs_approval(gateway: Gateway) -> None:
+    async with gateway.admin(gateway.bank) as admin:
+        assert (await admin.put("/accounts/ACC-1001/limit", json={"limit": "8000.00"})).is_success
+    operation = await lowered_limit(gateway)
+
+    response = await rollback(gateway, operation["id"])
+
+    assert (response.status_code, error_code(response)) == (403, "intent_denied")
+    details = response.json()["error"]["details"]
+    assert details["effect"] == "require_approval"
+    assert details["rules"] == ["limit-raise-needs-human"]
+    assert await daily_limit(gateway) == "100.00"
+    assert await stored_status(gateway, operation["intent_id"]) == "executed"
+
+    by_operator = await gateway.operator.post(f"/admin/operations/{operation['id']}/rollback")
+    assert by_operator.status_code == 200, by_operator.text
+    assert await daily_limit(gateway) == "8000.00"

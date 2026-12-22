@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from urllib.parse import unquote
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.notify import notify_safely
@@ -34,6 +35,9 @@ MAX_METHOD = 16
 MAX_FIELD = 64
 MASK = "***"
 INVALID_CLIENT = "invalid"
+# Закодированный разделитель цель может раскодировать сама: значение за ним — тоже query.
+_ENCODED_DELIMITER = re.compile(r"%(?:3[fFbB]|23)")
+_PATH_TAIL = re.compile(r"[;#]")
 _QUERY_NAME = re.compile(r"[A-Za-z0-9_.\-\[\]]{1,32}")
 RECENT = 10
 
@@ -158,12 +162,13 @@ def _data(connector: str, event: SecurityEvent) -> JsonObject:
 
 
 def masked(target: str) -> str:
-    """Значения query и параметры пути (`;`) скрыты: журнал не очистить, а в них бывают ключи
-    и персональные данные. Часть без `=` тоже скрыта: токен передают и как голое имя."""
+    """Значения query, параметры пути (`;`) и фрагмент (`#`) скрыты: журнал не очистить, а в них
+    бывают ключи и персональные данные. Часть без `=` тоже скрыта: токен передают и как имя."""
+    target = _ENCODED_DELIMITER.sub(lambda m: unquote(m.group()), target)
     path, sep, query = target.partition("?")
-    path, semi, _ = path.partition(";")
-    if semi:
-        path = f"{path};{MASK}"
+    cut = _PATH_TAIL.search(path)
+    if cut is not None:
+        path = f"{path[: cut.start()]}{cut.group()}{MASK}"
     if not sep:
         return path
     parts = []

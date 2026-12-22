@@ -58,6 +58,11 @@ class FakeConnector:
     ) -> CompensationResult:
         return CompensationResult(succeeded=True)
 
+    def compensation_params(
+        self, spec: ActionSpec, params: JsonObject, execution: ExecutionResult
+    ) -> JsonObject:
+        return params
+
     async def health(self) -> bool:
         return True
 

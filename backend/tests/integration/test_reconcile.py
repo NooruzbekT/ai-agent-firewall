@@ -576,3 +576,29 @@ async def test_replays_continue_past_the_first_page(
     assert await gateway.container.reconcile_operations() == 1
 
     assert (await operation_of(gateway, fresh["id"])).status == "executed"
+
+
+async def test_stuck_execution_after_long_downtime_is_not_replayed(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent_id, token = await approved_transfer(gateway)
+
+    async def unsent(*_: object) -> ExecutionResult:
+        raise OutcomeLostError
+
+    monkeypatch.setattr(gateway.container.execute_intent, "_call_connector", unsent)
+    with pytest.raises(OutcomeLostError):
+        await gateway.container.execute_intent(
+            AgentContext(agent_id="demo-agent"),
+            ExecuteCommand(intent_id, token, "bank.transfer", TRANSFER),
+        )
+    monkeypatch.undo()
+    source = await source_balance(gateway)
+    # Шлюз лежал дольше окна: unknown появится только сейчас, а одобрение старое.
+    gateway.clock.advance(past_window(gateway))
+
+    assert await gateway.container.reconcile_operations() == 1
+
+    assert await source_balance(gateway) == source
+    assert await reasons(gateway, intent_id) == ["stuck_executing", "reconcile_window_closed"]
+    assert gateway.notifier.alerts == [WINDOW_CLOSED]

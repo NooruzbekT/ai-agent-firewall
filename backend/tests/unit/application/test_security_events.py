@@ -151,6 +151,10 @@ async def test_untrusted_fields_are_clipped() -> None:
         ("/accounts?sk_live_" + "a1" * 16 + "=1", "/accounts?***"),
         ("/accounts;api_key=secret?page=2", "/accounts;***?page=***"),
         ("/accounts;jsessionid=abc", "/accounts;***"),
+        ("/accounts%3Fapi_key=secret", "/accounts?api_key=***"),
+        ("/accounts%3bjsessionid=abc", "/accounts;***"),
+        ("/accounts%23token", "/accounts#***"),
+        ("/accounts#token?x=1", "/accounts#***?x=***"),
     ],
     ids=[
         "no-query",
@@ -162,6 +166,10 @@ async def test_untrusted_fields_are_clipped() -> None:
         "token-as-long-name",
         "path-params",
         "path-params-only",
+        "encoded-question",
+        "encoded-semicolon",
+        "encoded-hash",
+        "fragment",
     ],
 )
 def test_query_values_are_masked(target: str, expected: str) -> None:

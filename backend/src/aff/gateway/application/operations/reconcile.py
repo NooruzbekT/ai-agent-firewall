@@ -275,6 +275,10 @@ class ReconcileOperations(_Reconciler):
                 found = self._registry.find_action(operation.action)
                 if found is None or await self._stopped(operation.id):
                     continue
+                if self._clock.now() - _approved_at(intent) >= self._max_age:
+                    # Зависшая executing после долгого простоя: unknown свежий, одобрение — нет.
+                    await self._close(operation, intent)
+                    continue
                 # Если первая попытка до цели не дошла, повтор исполнил бы действие, которое
                 # политика сейчас не пускает.
                 blocking = blocking_decision(
@@ -313,16 +317,17 @@ class ReconcileOperations(_Reconciler):
             OperationFilter(statuses=(S.UNKNOWN,), updated_before=self._clock.now() - self._max_age)
         ):
             loaded = await self._load(operation_id)
-            if loaded is None:
-                continue
-            operation, intent = loaded
-            data: JsonObject = {"reason": "reconcile_window_closed"}
-            if await self._mark_once(WINDOW_CLOSED_KEY, operation, intent.agent_id, data):
-                await self._alert(
-                    "Исход операции не подтверждён, автоматическая сверка остановлена",
-                    operation,
-                    "reconcile_window_closed",
-                )
+            if loaded is not None:
+                await self._close(*loaded)
+
+    async def _close(self, operation: Operation, intent: Intent) -> None:
+        data: JsonObject = {"reason": "reconcile_window_closed"}
+        if await self._mark_once(WINDOW_CLOSED_KEY, operation, intent.agent_id, data):
+            await self._alert(
+                "Исход операции не подтверждён, автоматическая сверка остановлена",
+                operation,
+                "reconcile_window_closed",
+            )
 
     async def _stopped(self, operation_id: str) -> bool:
         async with self._uow(read_only=True) as uow:
@@ -381,6 +386,11 @@ class ReconcileOperation(_Reconciler):
         if resolved is None:
             raise OperationNotFoundError(details={"operation_id": operation_id})
         return resolved
+
+
+def _approved_at(intent: Intent) -> datetime:
+    """Решение человека или автоодобрение при preview."""
+    return intent.decided_at or intent.created_at
 
 
 def _still(operation: Operation, status: OperationStatus, threshold: datetime) -> bool:

@@ -35,6 +35,13 @@ class ConnectorPort(Protocol):
         self, spec: ActionSpec, params: JsonObject, execution: ExecutionResult
     ) -> CompensationResult: ...
 
+    def compensation_params(
+        self, spec: ActionSpec, params: JsonObject, execution: ExecutionResult
+    ) -> JsonObject:
+        """Params того же действия, которое по сути выполнит компенсация: по ним политика решает,
+        может ли агент откатить сам. Отмена вроде обратного перевода — исходные params."""
+        ...
+
     async def health(self) -> bool: ...
 
 

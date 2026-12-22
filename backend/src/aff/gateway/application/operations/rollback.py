@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
@@ -39,6 +40,7 @@ from aff.shared.jsontypes import JsonObject
 
 ENDPOINT = "rollback"
 ALERT_KEY = "alert:rollback:"
+MAX_CHANGED = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +188,23 @@ class RollbackOperation:
                     f"Policy now denies {spec.name}: rollback is available to an operator only",
                     {"operation_id": operation.id, "rules": list(decision.matched_rules)},
                 )
+            # Откат записывает прежнее значение: агент без человека не вернёт то, что политика
+            # сейчас пускает только с одобрением (например, лимит выше порога).
+            restored = connector.compensation_params(spec, operation.params, _execution(operation))
+            if restored != operation.params:
+                decision = evaluate(
+                    self._policies.current, intent.action, intent.agent_id, restored
+                )
+                if decision.effect is not Effect.ALLOW:
+                    raise IntentDeniedError(
+                        f"Policy does not allow the value {spec.name} rollback would restore: "
+                        "rollback is available to an operator only",
+                        {
+                            "operation_id": operation.id,
+                            "effect": str(decision.effect),
+                            "rules": list(decision.matched_rules),
+                        },
+                    )
         operation.start_rollback(self._clock.now())
         await uow.operations.save(operation)
         return _Started(operation, intent.agent_id, connector, spec)
@@ -193,14 +212,10 @@ class RollbackOperation:
     @staticmethod
     async def _compensate(started: _Started) -> CompensationResult:
         operation = started.operation
-        execution = ExecutionResult(
-            ExecutionOutcome.SUCCEEDED,
-            external_ref=operation.external_ref,
-            data=operation.result,
-            compensation_data=operation.compensation_data,
-        )
         try:
-            return await started.connector.compensate(started.spec, operation.params, execution)
+            return await started.connector.compensate(
+                started.spec, operation.params, _execution(operation)
+            )
         except Exception as exc:
             return CompensationResult(
                 succeeded=False, error=f"compensate_error:{type(exc).__name__}"
@@ -232,7 +247,7 @@ class RollbackOperation:
                 events = [
                     (
                         AuditEventType.ROLLBACK_COMPLETED,
-                        {"before": result.before, "after": result.after},
+                        {"changed": changed_paths(result.before, result.after)},
                     )
                 ]
             else:
@@ -291,7 +306,32 @@ class RollbackOperation:
         )
 
 
+def _execution(operation: Operation) -> ExecutionResult:
+    return ExecutionResult(
+        ExecutionOutcome.SUCCEEDED,
+        external_ref=operation.external_ref,
+        data=operation.result,
+        compensation_data=operation.compensation_data,
+    )
+
+
 def _request_data(operation_id: str, operation: Operation | None) -> JsonObject:
     if operation is None:
         return {"operation_id": operation_id}
     return {"operation_id": operation_id, "action": str(operation.action)}
+
+
+def changed_paths(before: JsonObject, after: JsonObject) -> list[str]:
+    """Только пути изменившихся полей: журнал не очистить, а в снимках — данные клиентов
+    и балансы; сами снимки остаются в операции."""
+    paths: list[str] = []
+    for record in sorted(before.keys() | after.keys()):
+        old, new = before.get(record), after.get(record)
+        if old == new:
+            continue
+        if isinstance(old, Mapping) and isinstance(new, Mapping):
+            fields = sorted(old.keys() | new.keys())
+            paths.extend(f"{record}.{f}" for f in fields if old.get(f) != new.get(f))
+        else:
+            paths.append(record)
+    return paths[:MAX_CHANGED]

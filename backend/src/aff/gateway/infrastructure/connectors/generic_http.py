@@ -208,6 +208,20 @@ class GenericHttpConnector:
         after = await state_or_empty(self.read_state(spec, params))
         return CompensationResult(succeeded=True, before=before, after=after)
 
+    def compensation_params(
+        self, spec: ActionSpec, params: JsonObject, execution: ExecutionResult
+    ) -> JsonObject:
+        compensation = self._http(spec).compensation
+        stored = execution.compensation_data.get("compensation_body")
+        if (
+            compensation is None
+            or compensation.body_from is None
+            or not isinstance(stored, Mapping)
+        ):
+            return params
+        # Тело компенсации — сохранённый ответ цели: в params попадает то, что откат запишет.
+        return {**params, **stored}
+
     async def health(self) -> bool:
         return await check_health(self._client)
 

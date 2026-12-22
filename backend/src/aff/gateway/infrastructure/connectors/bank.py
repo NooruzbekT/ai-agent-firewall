@@ -185,6 +185,19 @@ class BankConnector:
         after = await state_or_empty(self.read_state(spec, params))
         return CompensationResult(succeeded=True, before=before, after=after)
 
+    def compensation_params(
+        self, spec: ActionSpec, params: JsonObject, execution: ExecutionResult
+    ) -> JsonObject:
+        if spec.name.action != "set_daily_limit":
+            return params
+        previous = execution.compensation_data.get("previous_limit")
+        try:
+            limit: JsonValue = Decimal(str(previous))
+        except InvalidOperation:
+            # Нечисловое значение политика не вычислит и запретит: fail closed.
+            limit = previous
+        return {**params, "limit": limit}
+
     async def health(self) -> bool:
         return await check_health(self._client)
 
