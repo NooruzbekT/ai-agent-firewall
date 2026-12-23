@@ -1,0 +1,2 @@
+# Prettier во фронте ждёт LF, а core.autocrlf=true выдал бы CRLF при checkout.
+frontend/** text=auto eol=lf
