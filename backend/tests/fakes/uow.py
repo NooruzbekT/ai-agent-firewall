@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import TracebackType
@@ -22,6 +22,7 @@ from aff.gateway.domain.errors import InvalidParamsError
 from aff.gateway.domain.ports.repositories import (
     AuditFilter,
     AuditRepository,
+    HumanDecision,
     IntentFilter,
     IntentRepository,
     KeyValueRepository,
@@ -82,6 +83,13 @@ class _Intents:
 
     async def count_by_status(self) -> Mapping[IntentStatus, int]:
         return Counter(i.status for i in self._s.intents.values())
+
+    async def human_decisions(self, since: datetime) -> Sequence[HumanDecision]:
+        return [
+            HumanDecision(i.status is IntentStatus.REJECTED, i.created_at, i.decided_at)
+            for i in self._s.intents.values()
+            if i.decided_by is not None and i.decided_at is not None and i.decided_at >= since
+        ]
 
     async def count_pending(self, agent_id: str) -> int:
         return sum(

@@ -16,7 +16,7 @@ test-unit:
 	$(MAKE) -C backend test-unit
 
 test-e2e:
-	$(error test-e2e: not implemented yet, stage 24.12)
+	$(MAKE) -C backend test-e2e
 
 test-front:
 	$(error test-front: not implemented yet, stage 25.12)

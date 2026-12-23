@@ -8,7 +8,7 @@ else
 endif
 PY := $(VENV_BIN)/python
 
-.PHONY: venv install lint fmt test test-unit dev reset
+.PHONY: venv install lint fmt test test-unit test-e2e dev reset
 
 venv:
 	$(PYTHON) -m venv .venv
@@ -32,6 +32,9 @@ test:
 
 test-unit:
 	$(PY) -m pytest tests/unit
+
+test-e2e:
+	$(PY) -m pytest tests/e2e
 
 dev:
 	$(PY) ../scripts/dev.py run

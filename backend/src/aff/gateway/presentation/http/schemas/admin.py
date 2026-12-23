@@ -3,27 +3,28 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import ConfigDict, JsonValue
 
 from aff.gateway.application.admin.connectors import ConnectorStatus
 from aff.gateway.application.admin.policies import ActivePolicy
 from aff.gateway.application.admin.queries import IntentDetails
-from aff.gateway.application.admin.summary import Summary
+from aff.gateway.application.admin.summary import APPROVAL_STATS_WINDOW, Summary
 from aff.gateway.domain.entities.audit_event import AuditRecord, ChainVerification
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.gateway.presentation.http.schemas.catalog import ActionView
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.gateway.presentation.http.schemas.intents import IntentView, OperationView
+from aff.shared.api import ApiModel
 
 ChaosMode = Literal["none", "error_500", "timeout", "slow", "fail_compensation"]
 
 
-class IntentsPage(BaseModel):
+class IntentsPage(ApiModel):
     items: list[IntentView]
     next_cursor: str | None = None
 
 
-class AdminIntentView(BaseModel):
+class AdminIntentView(ApiModel):
     intent: IntentView
     operation: OperationView | None = None
 
@@ -36,12 +37,12 @@ class AdminIntentView(BaseModel):
         )
 
 
-class OperationsPage(BaseModel):
+class OperationsPage(ApiModel):
     items: list[OperationView]
     next_cursor: str | None = None
 
 
-class AuditEventView(BaseModel):
+class AuditEventView(ApiModel):
     id: str
     seq: int
     ts: datetime
@@ -74,12 +75,12 @@ class AuditEventView(BaseModel):
         )
 
 
-class AuditPage(BaseModel):
+class AuditPage(ApiModel):
     items: list[AuditEventView]
     next_cursor: str | None = None
 
 
-class AuditVerifyView(BaseModel):
+class AuditVerifyView(ApiModel):
     valid: bool
     checked: int
     broken_at: int | None = None
@@ -95,13 +96,13 @@ class AuditVerifyView(BaseModel):
         )
 
 
-class ConditionView(BaseModel):
+class ConditionView(ApiModel):
     field: str
     op: str
     value: JsonValue
 
 
-class RuleView(BaseModel):
+class RuleView(ApiModel):
     id: str
     action: str
     effect: Literal["allow", "require_approval", "deny"]
@@ -110,10 +111,16 @@ class RuleView(BaseModel):
     conditions: list[ConditionView]
 
 
-class PolicyView(BaseModel):
+class ReadRuleView(ApiModel):
+    resource: str
+    agents: list[str] | None = None
+
+
+class PolicyView(ApiModel):
     raw: str
     default_effect: Literal["require_approval", "deny"]
     rules: list[RuleView]
+    reads: list[ReadRuleView]
     warnings: list[str]
 
     @classmethod
@@ -137,17 +144,26 @@ class PolicyView(BaseModel):
                     }
                     for rule in policy.rules
                 ],
+                "reads": [
+                    {
+                        "resource": read.resource,
+                        "agents": list(read.agents) if read.agents is not None else None,
+                    }
+                    for read in policy.reads
+                ],
                 "warnings": list(active.warnings),
             }
         )
 
 
-class ResourceInfoView(BaseModel):
+class ResourceInfoView(ApiModel):
     name: str
     description: str = ""
+    agent_fields: list[str]
+    untrusted_fields: list[str]
 
 
-class ConnectorView(BaseModel):
+class ConnectorView(ApiModel):
     name: str
     healthy: bool
     demo_controls: bool
@@ -163,52 +179,68 @@ class ConnectorView(BaseModel):
             demo_controls=status.demo_controls,
             chaos_mode=status.chaos_mode,
             resources=[
-                ResourceInfoView(name=r.name, description=r.description) for r in status.resources
+                ResourceInfoView(
+                    name=r.name,
+                    description=r.description,
+                    agent_fields=sorted(r.agent_fields),
+                    untrusted_fields=sorted(r.untrusted_fields),
+                )
+                for r in status.resources
             ],
             actions=[ActionView.of(info) for info in status.actions],
         )
 
 
-class ConnectorsResponse(BaseModel):
+class ConnectorsResponse(ApiModel):
     items: list[ConnectorView]
 
 
-class ChaosRequest(BaseModel):
+class ChaosRequest(ApiModel):
     model_config = ConfigDict(extra="forbid")
     mode: ChaosMode
 
 
-class ChaosView(BaseModel):
+class ChaosView(ApiModel):
     connector: str
     mode: ChaosMode
 
 
-class ResetItemView(BaseModel):
+class ResetItemView(ApiModel):
     connector: str
     ok: bool
     error: str | None = None
 
 
-class ResetView(BaseModel):
+class ResetView(ApiModel):
     items: list[ResetItemView]
 
 
-class CountersView(BaseModel):
+class CountersView(ApiModel):
     agent_requests: int
     intents: dict[IntentStatus, int]
     operations: dict[OperationStatus, int]
     bypass_attempts: int = 0
 
 
-class ResourceView(BaseModel):
+class ApprovalStatsView(ApiModel):
+    window_hours: int
+    decided: int
+    approved: int
+    rejected: int
+    approval_rate: float | None = None
+    median_decision_seconds: float | None = None
+
+
+class ResourceView(ApiModel):
     connector: str
     resource: str
     data: dict[str, JsonValue] | None = None
     error: str | None = None
 
 
-class SummaryView(BaseModel):
+class SummaryView(ApiModel):
     counters: CountersView
+    approvals: ApprovalStatsView
     resources: list[ResourceView]
     audit_valid: bool
     audit_checked: int
@@ -221,6 +253,14 @@ class SummaryView(BaseModel):
                 intents={s: summary.intents.get(s, 0) for s in IntentStatus},
                 operations={s: summary.operations.get(s, 0) for s in OperationStatus},
                 bypass_attempts=summary.bypass_attempts,
+            ),
+            approvals=ApprovalStatsView(
+                window_hours=int(APPROVAL_STATS_WINDOW.total_seconds() // 3600),
+                decided=summary.approvals.decided,
+                approved=summary.approvals.approved,
+                rejected=summary.approvals.rejected,
+                approval_rate=summary.approvals.approval_rate,
+                median_decision_seconds=summary.approvals.median_decision_seconds,
             ),
             resources=[
                 ResourceView(

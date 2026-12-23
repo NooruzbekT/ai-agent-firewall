@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import ConfigDict, Field, JsonValue
 
 from aff.gateway.application.dto import ActionInfo
 from aff.gateway.presentation.http.schemas.convert import jsonable
+from aff.shared.api import ApiModel
 
 
-class ActionView(BaseModel):
+class ActionView(ApiModel):
     model_config = ConfigDict(serialize_by_alias=True, validate_by_name=True)
     name: str
     connector: str
@@ -32,20 +33,28 @@ class ActionView(BaseModel):
         )
 
 
-class ActionsResponse(BaseModel):
+class ActionsResponse(ApiModel):
     items: list[ActionView]
 
 
-class ToolFunctionView(BaseModel):
+class ToolFunctionView(ApiModel):
     name: str
     description: str
     parameters: dict[str, JsonValue]
 
 
-class ToolView(BaseModel):
+class ToolView(ApiModel):
     type: Literal["function"] = "function"
     function: ToolFunctionView
 
 
-class ToolsResponse(BaseModel):
+class ToolsResponse(ApiModel):
     tools: list[ToolView]
+
+
+class ResourceResponse(ApiModel):
+    """Значения вне `agent_fields` ресурса — "[hidden]"."""
+
+    connector: str
+    resource: str
+    data: dict[str, JsonValue]

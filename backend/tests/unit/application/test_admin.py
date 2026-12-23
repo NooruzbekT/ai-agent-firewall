@@ -161,7 +161,9 @@ class TestReads:
             ]
         )
         uow = InMemoryUnitOfWorkFactory()
-        summary = await GetSummary(uow=uow, registry=registry, integrity=integrity(uow))()
+        summary = await GetSummary(
+            uow=uow, registry=registry, integrity=integrity(uow), clock=FixedClock()
+        )()
         assert [(r.connector, r.error) for r in summary.resources] == [
             ("a", "connector_unavailable"),
             ("b", "error:RuntimeError"),
@@ -181,7 +183,10 @@ class TestReads:
                     await tx.commit()
 
         summary = GetSummary(
-            uow=uow, registry=InMemoryConnectorRegistry([]), integrity=integrity(uow)
+            uow=uow,
+            registry=InMemoryConnectorRegistry([]),
+            integrity=integrity(uow),
+            clock=FixedClock(),
         )
         await append(2)
         assert (await summary()).audit.checked == 2

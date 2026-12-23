@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -50,6 +50,13 @@ class AuditFilter:
     agent_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class HumanDecision:
+    rejected: bool
+    created_at: datetime
+    decided_at: datetime
+
+
 class IntentRepository(Protocol):
     async def get(self, intent_id: str) -> Intent | None: ...
     async def get_for_update(self, intent_id: str) -> Intent | None: ...
@@ -60,6 +67,7 @@ class IntentRepository(Protocol):
     ) -> Page[Intent]: ...
     async def count_by_status(self) -> Mapping[IntentStatus, int]: ...
     async def count_pending(self, agent_id: str) -> int: ...
+    async def human_decisions(self, since: datetime) -> Sequence[HumanDecision]: ...
 
 
 class TokenRepository(Protocol):

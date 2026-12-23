@@ -133,6 +133,8 @@ def intent_to_row(intent: Intent) -> dict[str, Any]:
         "decided_by": intent.decided_by,
         "decided_at": intent.decided_at,
         "expires_at": intent.expires_at,
+        "cancel_reason": intent.cancel_reason,
+        "session": intent.session,
     }
 
 
@@ -153,6 +155,8 @@ def intent_from_row(row: Row) -> Intent:
         decided_by=row["decided_by"],
         decided_at=row["decided_at"],
         expires_at=row["expires_at"],
+        cancel_reason=row["cancel_reason"],
+        session=row["session"],
     )
 
 

@@ -2,7 +2,7 @@ connector: bank
 base_url_env: BANK_BASE_URL
 auth: {type: bearer, secret_env: BANK_API_KEY}
 resources:
-  accounts: {path: /accounts, description: Счета}
+  accounts: {path: /accounts, description: Счета, agent_fields: [id, name, status]}
 actions:
   transfer:
     description: Перевод между счетами

@@ -196,6 +196,10 @@ async def test_policy_reload(gateway: Gateway) -> None:
     assert shown["raw"] == gateway.policies_path.read_text(encoding="utf-8")
     assert shown["warnings"] == []
     assert any(r["id"] == "transfer-large-needs-human" for r in shown["rules"])
+    assert shown["reads"] == [
+        {"resource": "bank.accounts", "agents": None},
+        {"resource": "crm.customers", "agents": None},
+    ]
 
     gateway.policies_path.write_text(
         "default_effect: deny\nrules:\n  - {id: freeze, action: bank.transfer, effect: deny}\n",
@@ -220,6 +224,7 @@ async def test_policy_reload(gateway: Gateway) -> None:
 
 async def test_policy_reload_reports_warnings(gateway: Gateway) -> None:
     gateway.policies_path.write_text(
+        "reads: [{resource: bank.accounts}]\n"
         "rules:\n"
         "  - id: colour\n"
         "    action: bank.transfer\n"
@@ -245,13 +250,27 @@ async def test_connectors_status(gateway: Gateway) -> None:
     assert set(items) == {"bank", "crm"}
     bank = items["bank"]
     assert (bank["healthy"], bank["demo_controls"], bank["chaos_mode"]) == (True, True, "none")
-    assert bank["resources"] == [{"name": "accounts", "description": "Счета"}]
+    assert bank["resources"] == [
+        {
+            "name": "accounts",
+            "description": "Счета",
+            "agent_fields": ["id", "name", "status"],
+            "untrusted_fields": [],
+        }
+    ]
     assert {a["name"] for a in bank["actions"]} == {
         "bank.transfer",
         "bank.set_daily_limit",
         "bank.close_account",
     }
-    assert items["crm"]["resources"] == [{"name": "customers", "description": "Клиенты"}]
+    assert items["crm"]["resources"] == [
+        {
+            "name": "customers",
+            "description": "Клиенты",
+            "agent_fields": ["deleted_at", "id", "name", "notes", "tier"],
+            "untrusted_fields": ["name", "notes"],
+        }
+    ]
 
     gateway.plugs["crm"].connected = False
     items = {
@@ -361,3 +380,48 @@ async def test_summary_survives_unreachable_target(gateway: Gateway) -> None:
         "error": "connector_unavailable",
     }
     assert resources["bank"]["error"] is None
+
+
+async def test_summary_shows_approval_fatigue_signals(gateway: Gateway) -> None:
+    empty = (await gateway.operator.get("/admin/summary")).json()["approvals"]
+    assert empty == {
+        "window_hours": 24,
+        "decided": 0,
+        "approved": 0,
+        "rejected": 0,
+        "approval_rate": None,
+        "median_decision_seconds": None,
+    }
+    ids = []
+    for _ in range(3):
+        ids.append((await gateway.preview("bank.transfer", BIG_TRANSFER)).json()["intent"]["id"])
+    for seconds, (intent_id, decision) in zip(
+        (5, 15, 40), zip(ids, ("approve", "approve", "reject"), strict=True), strict=True
+    ):
+        gateway.clock.advance(seconds)
+        await gateway.operator.post(f"/admin/intents/{intent_id}/{decision}")
+
+    approvals = (await gateway.operator.get("/admin/summary")).json()["approvals"]
+
+    assert approvals["decided"] == 3
+    assert (approvals["approved"], approvals["rejected"]) == (2, 1)
+    assert approvals["approval_rate"] == 0.667
+    assert approvals["median_decision_seconds"] == 20.0
+
+
+async def test_approval_stats_count_human_decisions_of_last_day(gateway: Gateway) -> None:
+    auto = await gateway.preview("bank.transfer", TRANSFER)
+    assert auto.json()["intent"]["status"] == "approved"
+    intent_id = (await gateway.preview("bank.transfer", BIG_TRANSFER)).json()["intent"]["id"]
+    await gateway.operator.post(f"/admin/intents/{intent_id}/approve")
+
+    async def decided() -> int:
+        response = await gateway.operator.get("/admin/summary")
+        count: int = response.json()["approvals"]["decided"]
+        return count
+
+    assert await decided() == 1
+    gateway.clock.advance(24 * 3600)
+    assert await decided() == 1
+    gateway.clock.advance(1)
+    assert await decided() == 0

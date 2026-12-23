@@ -23,6 +23,7 @@ from aff.gateway.application.auth import (
     RecordAuthFailure,
 )
 from aff.gateway.application.catalog import ActionCatalog
+from aff.gateway.application.intents.cancel import CancelIntent
 from aff.gateway.application.intents.decide import ApproveIntent, RejectIntent
 from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.expire import ExpireStaleIntents
@@ -31,11 +32,12 @@ from aff.gateway.application.intents.preview import PreviewIntent
 from aff.gateway.application.intents.revoke import RevokeIntent
 from aff.gateway.application.operations.reconcile import ReconcileOperation, ReconcileOperations
 from aff.gateway.application.operations.rollback import RollbackOperation
-from aff.gateway.application.policies import PolicyHolder
+from aff.gateway.application.policies import PolicyHolder, policy_warnings
+from aff.gateway.application.reads.read_resource import ReadResource
 from aff.gateway.application.security_events import RecentBypassAttempts, SyncSecurityEvents
+from aff.gateway.application.taint import SessionTaint
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import GatewaySettings
-from aff.gateway.domain.policy.lint import schema_warnings
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock, IdGenerator
 from aff.gateway.domain.services.audit_chain import AuditChain
@@ -130,7 +132,7 @@ class Container:
             self.validator.json_schema(spec)
 
         self.policies = PolicyHolder(YamlPolicySource(settings.policies_path))
-        for warning in schema_warnings(self.policies.current, specs):
+        for warning in policy_warnings(self.policies.current, self.registry):
             _log.warning("policy_schema_warning", warning=warning)
 
         self.signer = HmacTokenSigner(settings.token_secret.get_secret_value())
@@ -142,6 +144,9 @@ class Container:
         self.authenticator = AgentAuthenticator(settings.agent_keys())
         self.record_auth_failure = RecordAuthFailure(self.uow, self.audit)
         self.record_agent_request = RecordAgentRequest(self.uow, self.audit)
+        self.taint = SessionTaint(
+            clock=self.clock, ttl=timedelta(seconds=settings.taint_ttl_seconds)
+        )
         self.preview_intent = PreviewIntent(
             uow=self.uow,
             registry=self.registry,
@@ -153,6 +158,7 @@ class Container:
             clock=self.clock,
             ids=self.ids,
             approval_ttl=timedelta(seconds=settings.approval_ttl_seconds),
+            taint=self.taint,
         )
         self.execute_intent = ExecuteIntent(
             uow=self.uow,
@@ -186,11 +192,25 @@ class Container:
         self.catalog = ActionCatalog(
             uow=self.uow, registry=self.registry, validator=self.validator, audit=self.audit
         )
+        self.read_resource = ReadResource(
+            uow=self.uow,
+            registry=self.registry,
+            policies=self.policies,
+            audit=self.audit,
+            taint=self.taint,
+        )
         self.expire_intents = ExpireStaleIntents(
             uow=self.uow, audit=self.audit, notifier=self.notifier, clock=self.clock
         )
         self.revoke_intent = RevokeIntent(
             uow=self.uow, audit=self.audit, notifier=self.notifier, clock=self.clock
+        )
+        self.cancel_intent = CancelIntent(
+            uow=self.uow,
+            registry=self.registry,
+            audit=self.audit,
+            notifier=self.notifier,
+            clock=self.clock,
         )
         self.rollback_operation = RollbackOperation(
             uow=self.uow,
@@ -198,6 +218,7 @@ class Container:
             audit=self.audit,
             notifier=self.notifier,
             policies=self.policies,
+            taint=self.taint,
             clock=self.clock,
         )
         self.reconcile_operations = ReconcileOperations(
@@ -232,7 +253,7 @@ class Container:
         self.admin_authenticator = AdminAuthenticator(settings.admin_api_key.get_secret_value())
         self.admin_queries = AdminQueries(uow=self.uow, integrity=self.audit_integrity)
         self.get_summary = GetSummary(
-            uow=self.uow, registry=self.registry, integrity=self.audit_integrity
+            uow=self.uow, registry=self.registry, integrity=self.audit_integrity, clock=self.clock
         )
         self.list_connectors = ListConnectors(
             registry=self.registry, catalog=self.catalog, demo_mode=settings.demo_mode

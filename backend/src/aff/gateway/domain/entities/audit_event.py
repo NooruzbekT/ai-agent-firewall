@@ -35,6 +35,7 @@ class AuditEventType(StrEnum):
     POLICY_CHANGED = "policy_changed"
     OPERATION_STARTED = "operation_started"
     INTENT_EXPIRED = "intent_expired"
+    INTENT_CANCELLED = "intent_cancelled"
     CHAOS_CHANGED = "chaos_changed"
     DEMO_RESET = "demo_reset"
 

@@ -190,6 +190,7 @@ class TestHttpMapping:
             {"customers": {"path": "customers"}},
             {"Customers": {"path": "/customers"}},
             {"customers": {"path": "/customers", "method": "DELETE"}},
+            {"customers": {"path": "/customers", "agent_fields": ["Email"]}},
         ],
     )
     def test_invalid_resources(self, resources: dict[str, Any]) -> None:
@@ -197,6 +198,11 @@ class TestHttpMapping:
         data["resources"] = resources
         with pytest.raises(ManifestError):
             parse_manifest(data)
+
+    def test_resource_agent_fields(self) -> None:
+        data = generic()
+        data["resources"] = {"customers": {"path": "/customers", "agent_fields": ["id", "tier"]}}
+        assert parse_manifest(data).resources["customers"].agent_fields == ["id", "tier"]
 
     def test_load_manifests_rejects_duplicates(self, tmp_path: Path) -> None:
         text = (CONFIG / "connectors" / "crm.yaml").read_text(encoding="utf-8")

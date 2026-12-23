@@ -21,6 +21,7 @@ from aff.gateway.domain.entities.token import IntentToken
 from aff.gateway.domain.errors import InvalidParamsError
 from aff.gateway.domain.ports.repositories import (
     AuditFilter,
+    HumanDecision,
     IntentFilter,
     OperationFilter,
     Page,
@@ -114,6 +115,17 @@ class SqlIntentRepository:
         stmt = select(IntentRow.status, func.count()).group_by(IntentRow.status)
         rows = (await self._session.execute(stmt)).all()
         return {IntentStatus(status): count for status, count in rows}
+
+    async def human_decisions(self, since: datetime) -> Sequence[HumanDecision]:
+        stmt = select(IntentRow.status, IntentRow.created_at, IntentRow.decided_at).where(
+            IntentRow.decided_by.is_not(None), IntentRow.decided_at >= since
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [
+            HumanDecision(status == str(IntentStatus.REJECTED), created, decided)
+            for status, created, decided in rows
+            if decided is not None
+        ]
 
     async def count_pending(self, agent_id: str) -> int:
         stmt = (

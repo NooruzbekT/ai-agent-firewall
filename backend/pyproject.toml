@@ -58,6 +58,10 @@ known-first-party = ["aff", "tests"]
 "src/aff/gateway/domain/errors.py" = ["S105"]
 "src/aff/gateway/domain/entities/audit_event.py" = ["S105"]
 "src/aff/shared/ids.py" = ["S105"]
+# S105: ключ "token" в ответе шлюза, который рантайм агента вырезает, а не секрет.
+"src/aff/agent/application/tool_runtime.py" = ["S105"]
+# RUF001: тексты шагов и описания сценариев — интерфейс на русском (раздел 19).
+"src/aff/agent/application/scenarios/*.py" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.13"

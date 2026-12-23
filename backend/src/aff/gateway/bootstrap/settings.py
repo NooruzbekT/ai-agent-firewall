@@ -65,6 +65,7 @@ class GatewaySettings(BaseSettings):
     audit_secret: SecretStr
     token_ttl_seconds: int = Field(default=120, gt=0)
     approval_ttl_seconds: int = Field(default=600, gt=0)
+    taint_ttl_seconds: int = Field(default=900, gt=0)
     agent_api_keys: SecretStr
     admin_api_key: SecretStr
     gateway_signing_secret: SecretStr = SecretStr("")

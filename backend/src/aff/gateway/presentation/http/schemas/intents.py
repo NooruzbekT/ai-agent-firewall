@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AfterValidator, ConfigDict, Field, JsonValue
 
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.domain.entities.intent import Intent
@@ -12,6 +12,7 @@ from aff.gateway.domain.entities.operation import Operation
 from aff.gateway.domain.services.redaction import redact_object, visible_diff
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.gateway.presentation.http.schemas.convert import jsonable
+from aff.shared.api import ApiModel
 from aff.shared.crypto import canonical_json
 from aff.shared.text import visible_line
 
@@ -38,14 +39,19 @@ Params = Annotated[
 Reason = Annotated[str, Field(max_length=MAX_REASON), AfterValidator(visible_line)]
 
 
-class PreviewRequest(BaseModel):
+class PreviewRequest(ApiModel):
     model_config = ConfigDict(extra="forbid")
     action: Annotated[str, Field(min_length=1, max_length=129)]
     params: Params = Field(default_factory=dict)
     reason: Reason | None = None
 
 
-class ExecuteRequest(BaseModel):
+class CancelRequest(ApiModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Reason | None = None
+
+
+class ExecuteRequest(ApiModel):
     """Отсутствующий токен здесь допускается, чтобы дать `token_missing`, а не 422."""
 
     model_config = ConfigDict(extra="forbid")
@@ -54,25 +60,25 @@ class ExecuteRequest(BaseModel):
     params: Params = Field(default_factory=dict)
 
 
-class DecisionView(BaseModel):
+class DecisionView(ApiModel):
     effect: Literal["allow", "require_approval", "deny"]
     matched_rules: list[str]
     reasons: list[str]
 
 
-class DiffItemView(BaseModel):
+class DiffItemView(ApiModel):
     path: str
     before: JsonValue
     after: JsonValue
 
 
-class EffectsView(BaseModel):
+class EffectsView(ApiModel):
     before: dict[str, JsonValue]
     after: dict[str, JsonValue]
     diff: list[DiffItemView]
 
 
-class PreviewView(BaseModel):
+class PreviewView(ApiModel):
     simulation: Literal["native", "snapshot", "none"]
     reversibility: Literal["compensatable", "irreversible"]
     would_succeed: bool
@@ -80,14 +86,15 @@ class PreviewView(BaseModel):
     error: str | None = None
 
 
-class RiskView(BaseModel):
+class RiskView(ApiModel):
     score: Annotated[int, Field(ge=0, le=100)] | None = None
     level: Literal["low", "medium", "high", "critical"]
     factors: list[str]
 
 
-class IntentView(BaseModel):
+class IntentView(ApiModel):
     id: str
+    binding_code: str
     agent_id: str
     action: str
     params: dict[str, JsonValue]
@@ -101,6 +108,8 @@ class IntentView(BaseModel):
     decided_by: str | None = None
     decided_at: datetime | None = None
     expires_at: datetime | None = None
+    cancel_reason: str | None = None
+    session: str
 
     @classmethod
     def of(cls, intent: Intent, agent_fields: frozenset[str] | None = None) -> IntentView:
@@ -159,11 +168,14 @@ class IntentView(BaseModel):
                 "decided_by": decided_by,
                 "decided_at": intent.decided_at,
                 "expires_at": intent.expires_at,
+                "binding_code": intent.binding_code,
+                "cancel_reason": intent.cancel_reason,
+                "session": intent.session,
             }
         )
 
 
-class PreviewResponse(BaseModel):
+class PreviewResponse(ApiModel):
     intent: IntentView
     token: str | None = None
     token_expires_at: datetime | None = None
@@ -181,7 +193,7 @@ class PreviewResponse(BaseModel):
 SNAPSHOTS = frozenset({"before", "after"})
 
 
-class OperationView(BaseModel):
+class OperationView(ApiModel):
     id: str
     intent_id: str
     action: str
@@ -221,13 +233,13 @@ class OperationView(BaseModel):
         )
 
 
-class ExecuteResponse(BaseModel):
+class ExecuteResponse(ApiModel):
     operation: OperationView
 
 
-class RollbackResponse(BaseModel):
+class RollbackResponse(ApiModel):
     operation: OperationView
 
 
-class ReconcileResponse(BaseModel):
+class ReconcileResponse(ApiModel):
     operation: OperationView

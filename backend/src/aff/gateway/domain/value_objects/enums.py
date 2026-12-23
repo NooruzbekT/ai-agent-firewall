@@ -13,6 +13,7 @@ class IntentStatus(StrEnum):
     FAILED = "failed"
     UNKNOWN = "unknown"
     INVALIDATED = "invalidated"
+    CANCELLED = "cancelled"
     EXPIRED = "expired"
     ROLLED_BACK = "rolled_back"
 

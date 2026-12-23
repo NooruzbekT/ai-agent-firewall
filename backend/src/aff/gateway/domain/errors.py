@@ -12,7 +12,9 @@ class ErrorCode(StrEnum):
     INTENT_NOT_FOUND = "intent_not_found"
     OPERATION_NOT_FOUND = "operation_not_found"
     CONNECTOR_NOT_FOUND = "connector_not_found"
+    RESOURCE_NOT_FOUND = "resource_not_found"
     INTENT_DENIED = "intent_denied"
+    READ_DENIED = "read_denied"
     APPROVAL_PENDING = "approval_pending"
     TOKEN_MISSING = "token_missing"
     TOKEN_INVALID = "token_invalid"
@@ -82,6 +84,11 @@ class IntentNotFoundError(DomainError):
 class OperationNotFoundError(DomainError):
     code = ErrorCode.OPERATION_NOT_FOUND
     default_message = "Operation not found"
+
+
+class ReadDeniedError(DomainError):
+    code = ErrorCode.READ_DENIED
+    default_message = "Policy does not allow reading this resource"
 
 
 class IntentDeniedError(DomainError):
@@ -167,6 +174,11 @@ class UpstreamError(DomainError):
 class ConnectorNotFoundError(DomainError):
     code = ErrorCode.CONNECTOR_NOT_FOUND
     default_message = "Connector not found"
+
+
+class ResourceNotFoundError(DomainError):
+    code = ErrorCode.RESOURCE_NOT_FOUND
+    default_message = "Resource not found"
 
 
 class DemoModeDisabledError(DomainError):

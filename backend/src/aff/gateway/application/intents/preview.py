@@ -7,6 +7,7 @@ from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext, IntentResult, PreviewCommand
 from aff.gateway.application.notify import notify_safely
 from aff.gateway.application.policies import PolicyHolder
+from aff.gateway.application.taint import SessionTaint
 from aff.gateway.application.tokens import TokenService, token_event_data
 from aff.gateway.domain.connectors import CONNECTOR_UNAVAILABLE, ActionSpec, SimulationResult
 from aff.gateway.domain.entities.audit_event import AuditEventType
@@ -78,6 +79,7 @@ class PreviewIntent:
         clock: Clock,
         ids: IdGenerator,
         approval_ttl: timedelta,
+        taint: SessionTaint,
         max_pending: int = MAX_PENDING_PER_AGENT,
     ) -> None:
         self._uow = uow
@@ -90,6 +92,7 @@ class PreviewIntent:
         self._clock = clock
         self._ids = ids
         self._approval_ttl = approval_ttl
+        self._taint = taint
         self._max_pending = max_pending
 
     async def __call__(self, ctx: AgentContext, cmd: PreviewCommand) -> IntentResult:
@@ -121,9 +124,11 @@ class PreviewIntent:
             if policy_decision.effect is Effect.DENY
             else await self._simulate(connector, spec, params)
         )
-        decision = combine(policy_decision, spec, simulation or NOT_SIMULATED)
-
         async with self._uow() as uow:
+            # Метка проверяется при создании заявки: параметры заявки, созданной до чтения,
+            # инъекция выбрать не могла (их хэш связан с токеном).
+            tainted_by = await self._taint.sources(uow, ctx)
+            decision = combine(policy_decision, spec, simulation or NOT_SIMULATED, tainted_by)
             seen = await self._counterparty_seen(uow, spec, params)
             risk = score(
                 spec, params, simulation or NOT_SIMULATED, RiskContext(counterparty_seen=seen)
@@ -151,6 +156,7 @@ class PreviewIntent:
                 now=now,
                 reason=cmd.reason,
                 expires_at=now + self._approval_ttl if pending else None,
+                session=ctx.session,
             )
             token = (
                 self._tokens.new_token(intent, now)

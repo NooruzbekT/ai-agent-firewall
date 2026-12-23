@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from aff.gateway.domain.connectors import ActionSpec, FieldSpec, FieldType
 from aff.gateway.domain.policy.model import Condition, Operator, Policy
 from aff.gateway.domain.policy.operators import kind
+from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.shared.jsontypes import JsonValue
 
 _SCALAR_KIND = {
@@ -75,3 +76,14 @@ def schema_warnings(policy: Policy, specs: Iterable[ActionSpec]) -> tuple[str, .
                         f" in {spec.name}; matching requests are denied"
                     )
     return tuple(warnings)
+
+
+def read_warnings(policy: Policy, resources: Iterable[ActionName]) -> tuple[str, ...]:
+    known = tuple(resources)
+    if known and not policy.reads:
+        return ("no reads rules: /v1/read is closed for every agent",)
+    return tuple(
+        f"read rule {rule.resource}: no connector resource matches it"
+        for rule in policy.reads
+        if not any(name.matches(rule.resource) for name in known)
+    )

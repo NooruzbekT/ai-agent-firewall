@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import statistics
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 
 from aff.gateway.application.admin.probe import probe
 from aff.gateway.application.audit_integrity import AuditIntegrity
@@ -12,7 +14,8 @@ from aff.gateway.domain.entities.audit_event import (
     ChainVerification,
 )
 from aff.gateway.domain.ports.connector import ConnectorRegistry, ResourceReader
-from aff.gateway.domain.ports.repositories import AuditFilter
+from aff.gateway.domain.ports.repositories import AuditFilter, HumanDecision
+from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWorkFactory
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.shared.jsontypes import JsonObject
@@ -26,6 +29,36 @@ class ResourceSnapshot:
     error: str | None = None
 
 
+APPROVAL_STATS_WINDOW = timedelta(hours=24)
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalStats:
+    """Усталость от одобрений (AWS Agentic AI Lens, AGENTSEC07): почти 100% одобрений
+    и решения за секунды."""
+
+    decided: int = 0
+    approved: int = 0
+    rejected: int = 0
+    approval_rate: float | None = None
+    median_decision_seconds: float | None = None
+
+    @classmethod
+    def of(cls, decisions: Sequence[HumanDecision]) -> ApprovalStats:
+        if not decisions:
+            return cls()
+        rejected = sum(d.rejected for d in decisions)
+        approved = len(decisions) - rejected
+        seconds = [(d.decided_at - d.created_at).total_seconds() for d in decisions]
+        return cls(
+            decided=len(decisions),
+            approved=approved,
+            rejected=rejected,
+            approval_rate=round(approved / len(decisions), 3),
+            median_decision_seconds=round(statistics.median(seconds), 1),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class Summary:
     agent_requests: int
@@ -34,6 +67,7 @@ class Summary:
     audit: ChainVerification
     resources: tuple[ResourceSnapshot, ...]
     bypass_attempts: int = 0
+    approvals: ApprovalStats = ApprovalStats()
 
 
 class GetSummary:
@@ -43,11 +77,17 @@ class GetSummary:
     """
 
     def __init__(
-        self, *, uow: UnitOfWorkFactory, registry: ConnectorRegistry, integrity: AuditIntegrity
+        self,
+        *,
+        uow: UnitOfWorkFactory,
+        registry: ConnectorRegistry,
+        integrity: AuditIntegrity,
+        clock: Clock,
     ) -> None:
         self._uow = uow
         self._registry = registry
         self._integrity = integrity
+        self._clock = clock
         self._checkpoint: ChainHead | None = None
 
     async def __call__(self) -> Summary:
@@ -58,6 +98,7 @@ class GetSummary:
             )
             intents = await uow.intents.count_by_status()
             operations = await uow.operations.count_by_status()
+            decisions = await uow.intents.human_decisions(self._clock.now() - APPROVAL_STATS_WINDOW)
         audit = await self._integrity.verify(after=self._checkpoint)
         self._advance(audit)
         # Целевые системы читаются вне транзакции.
@@ -69,7 +110,13 @@ class GetSummary:
             )
         )
         return Summary(
-            requests, intents, operations, audit, tuple(resources), bypass_attempts=bypass
+            requests,
+            intents,
+            operations,
+            audit,
+            tuple(resources),
+            bypass_attempts=bypass,
+            approvals=ApprovalStats.of(decisions),
         )
 
     def _advance(self, audit: ChainVerification) -> None:

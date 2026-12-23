@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import BigInteger, ForeignKey, Index, Integer, MetaData, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from aff.gateway.domain.entities.intent import DEFAULT_SESSION
 from aff.gateway.infrastructure.db.column_types import UtcDateTime
 
 NAMING = {
@@ -42,6 +43,8 @@ class IntentRow(Base):
     decided_by: Mapped[str | None] = mapped_column(String(128))
     decided_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    cancel_reason: Mapped[str | None] = mapped_column(Text)
+    session: Mapped[str] = mapped_column(String(64), server_default=DEFAULT_SESSION)
 
 
 class TokenRow(Base):

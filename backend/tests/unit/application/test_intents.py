@@ -18,6 +18,7 @@ from aff.gateway.application.intents.expire import ExpireStaleIntents
 from aff.gateway.application.intents.get import GetIntent
 from aff.gateway.application.intents.preview import PreviewIntent
 from aff.gateway.application.policies import PolicyHolder
+from aff.gateway.application.taint import SessionTaint
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import parse_agent_keys
 from aff.gateway.domain.connectors import (
@@ -131,6 +132,7 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
             clock=clock,
             ids=ids,
             approval_ttl=timedelta(seconds=600),
+            taint=SessionTaint(clock=clock, ttl=timedelta(seconds=900)),
         ),
         execute=ExecuteIntent(
             uow=uow,

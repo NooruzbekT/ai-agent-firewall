@@ -27,7 +27,10 @@ class ResourceClient:
         self._client = client
 
     def infos(self) -> Sequence[ResourceInfo]:
-        return tuple(ResourceInfo(n, r.description) for n, r in self._resources.items())
+        return tuple(
+            ResourceInfo(n, r.description, frozenset(r.agent_fields), frozenset(r.untrusted_fields))
+            for n, r in self._resources.items()
+        )
 
     async def read(self, name: str) -> JsonObject:
         resource = self._resources.get(name)

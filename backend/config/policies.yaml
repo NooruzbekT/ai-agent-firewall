@@ -1,5 +1,10 @@
 # Стартовый набор политик. Приоритет: deny > require_approval > allow; ничего не совпало -> default_effect.
 default_effect: deny
+# Чтение через /v1/read: ресурс не из списка — read_denied при любом default_effect.
+# Что из ресурса видно агенту, задают agent_fields в манифесте коннектора.
+reads:
+  - {resource: bank.accounts}
+  - {resource: crm.customers}
 rules:
   - id: no-account-closure
     action: bank.close_account

@@ -9,6 +9,7 @@ from aff.gateway.application.notify import alert_once
 from aff.gateway.application.operations.outcome import Events
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.retry import persist_outcome
+from aff.gateway.application.taint import SessionTaint
 from aff.gateway.domain.connectors import (
     CONNECTOR_UNAVAILABLE,
     STATE_CHANGED,
@@ -34,6 +35,7 @@ from aff.gateway.domain.ports.connector import ConnectorPort, ConnectorRegistry
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
+from aff.gateway.domain.services.decision_combiner import RULE_TAINT_PREFIX
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import OperationStatus
 from aff.shared.jsontypes import JsonObject
@@ -78,6 +80,7 @@ class RollbackOperation:
         audit: AuditWriter,
         notifier: ApprovalNotifier,
         policies: PolicyHolder,
+        taint: SessionTaint,
         clock: Clock,
     ) -> None:
         self._uow = uow
@@ -85,6 +88,7 @@ class RollbackOperation:
         self._audit = audit
         self._notifier = notifier
         self._policies = policies
+        self._taint = taint
         self._clock = clock
 
     async def for_agent(self, ctx: AgentContext, operation_id: str) -> RollbackResult:
@@ -187,6 +191,17 @@ class RollbackOperation:
                 raise IntentDeniedError(
                     f"Policy now denies {spec.name}: rollback is available to an operator only",
                     {"operation_id": operation.id, "rules": list(decision.matched_rules)},
+                )
+            # Откат — тоже изменение состояния: после недоверенного чтения агенту он закрыт.
+            tainted = await self._taint.sources(uow, caller.agent)
+            if tainted:
+                raise IntentDeniedError(
+                    "Agent read untrusted data in this session: rollback is available to an "
+                    "operator only",
+                    {
+                        "operation_id": operation.id,
+                        "rules": [RULE_TAINT_PREFIX + ",".join(tainted)],
+                    },
                 )
             # Откат записывает прежнее значение: агент без человека не вернёт то, что политика
             # сейчас пускает только с одобрением (например, лимит выше порога).

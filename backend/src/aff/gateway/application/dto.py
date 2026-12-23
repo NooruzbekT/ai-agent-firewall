@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from aff.gateway.domain.connectors import ActionSpec
-from aff.gateway.domain.entities.intent import Intent
+from aff.gateway.domain.entities.intent import DEFAULT_SESSION, Intent
 from aff.gateway.domain.entities.operation import Operation
 from aff.shared.jsontypes import JsonObject
 
@@ -14,6 +14,8 @@ from aff.shared.jsontypes import JsonObject
 class AgentContext:
     agent_id: str
     request_id: str | None = None
+    # Запуск агента (`X-Agent-Session`); без заголовка все вызовы агента — один сеанс.
+    session: str = DEFAULT_SESSION
 
     @property
     def actor(self) -> str:

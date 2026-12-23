@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Annotated, Protocol, cast
 
 from fastapi import Depends, Header, Request
@@ -17,6 +18,7 @@ from aff.gateway.application.auth import (
 )
 from aff.gateway.application.catalog import ActionCatalog
 from aff.gateway.application.dto import AgentContext
+from aff.gateway.application.intents.cancel import CancelIntent
 from aff.gateway.application.intents.decide import ApproveIntent, RejectIntent
 from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.get import GetIntent
@@ -24,6 +26,7 @@ from aff.gateway.application.intents.preview import PreviewIntent
 from aff.gateway.application.intents.revoke import RevokeIntent
 from aff.gateway.application.operations.reconcile import ReconcileOperation
 from aff.gateway.application.operations.rollback import RollbackOperation
+from aff.gateway.application.reads.read_resource import ReadResource
 from aff.gateway.domain.errors import UnauthorizedError
 from aff.gateway.presentation.http.middleware import request_id_of
 from aff.shared.jsontypes import JsonObject
@@ -49,9 +52,13 @@ class GatewayServices(Protocol):
     @property
     def get_intent(self) -> GetIntent: ...
     @property
+    def cancel_intent(self) -> CancelIntent: ...
+    @property
     def catalog(self) -> ActionCatalog: ...
     @property
     def rollback_operation(self) -> RollbackOperation: ...
+    @property
+    def read_resource(self) -> ReadResource: ...
 
 
 class AdminServices(Protocol):
@@ -113,10 +120,15 @@ async def current_agent(
     request: Request,
     services: ServicesDep,
     x_agent_key: Annotated[str | None, Header()] = None,
+    x_agent_session: Annotated[
+        str | None, Header(max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    ] = None,
 ) -> AgentContext:
     agent = await authenticate_agent(request, services, x_agent_key)
     if agent is None:
         raise UnauthorizedError("Missing or invalid X-Agent-Key")
+    if x_agent_session is not None:
+        agent = replace(agent, session=x_agent_session)
     # Читают обработчики ошибок: они аудируют запросы, отклонённые до use case.
     request.state.agent = agent
     return agent

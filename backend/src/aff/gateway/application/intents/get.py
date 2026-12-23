@@ -31,7 +31,7 @@ class GetIntent:
     async def __call__(self, ctx: AgentContext, intent_id: str) -> IntentResult:
         async with self._uow() as uow:
             intent = await uow.intents.get(intent_id)
-            if intent is None or intent.agent_id != ctx.agent_id:
+            if intent is None or not intent.belongs_to(ctx.agent_id, ctx.session):
                 await self._audit.agent_request(
                     uow, ctx, ENDPOINT, "intent_not_found", data={"intent_id": intent_id}
                 )

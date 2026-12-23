@@ -21,7 +21,11 @@ from aff.gateway.application.auth import RecordAuthFailure
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.domain.entities.audit_event import AuditRecord
 from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError, PolicyChangedError
-from aff.gateway.infrastructure.notifications.telegram.format import APPROVE, parse_callback
+from aff.gateway.infrastructure.notifications.telegram.format import (
+    APPROVE,
+    parse_callback,
+    status_label,
+)
 from aff.gateway.infrastructure.notifications.telegram.security import (
     SHOW_BYPASS,
     bypass_details,
@@ -90,8 +94,9 @@ class TelegramDecisions:
         except PolicyChangedError:
             return "Политика изменилась: эта заявка теперь запрещена и закрыта", True
         except InvalidStateError as exc:
-            status = exc.details.get("status") or exc.details.get("from") or "решена"
-            return f"Заявка уже не ждёт решения ({status})", True
+            status = exc.details.get("status") or exc.details.get("from")
+            label = status_label(status) if isinstance(status, str) else "решена"
+            return f"Заявка уже не ждёт решения ({label})", True
         return ("Одобрено" if decision == APPROVE else "Отклонено"), False
 
     async def bypass_details(self, user_id: int) -> str | None:

@@ -55,6 +55,19 @@ async def test_approval_from_the_phone(make_gateway: GatewayFactory) -> None:
     assert (intent["status"], intent["decided_by"]) == ("approved", f"telegram:{ADMIN}")
 
 
+async def test_agent_card_and_panel_show_same_binding_code(make_gateway: GatewayFactory) -> None:
+    session = FakeSession()
+    gateway = await telegram_gateway(make_gateway, session)
+    agent_view = (await gateway.preview("bank.transfer", BIG_TRANSFER)).json()["intent"]
+
+    (sent,) = await session.eventually(SendMessage)
+    admin = await gateway.operator.get(f"/admin/intents/{agent_view['id']}")
+
+    code = agent_view["binding_code"]
+    assert admin.json()["intent"]["binding_code"] == code
+    assert f"Код заявки: <code>{code}</code>" in sent.text
+
+
 async def test_background_expiry_updates_the_message(make_gateway: GatewayFactory) -> None:
     session = FakeSession()
     gateway = await telegram_gateway(make_gateway, session)
@@ -118,7 +131,7 @@ async def test_press_on_overdue_request_expires_it(make_gateway: GatewayFactory)
     await session.updates.put(press(1, f"approve:{intent_id}"))
     (answer,) = await session.eventually(AnswerCallbackQuery)
 
-    assert answer.text == "Заявка уже не ждёт решения (expired)"
+    assert answer.text == "Заявка уже не ждёт решения (истекла)"
     (edit,) = await session.eventually(EditMessageText)
     assert "Истекло без решения" in edit.text
     intent = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()["intent"]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,12 +21,18 @@ S = IntentStatus
 
 # Статусы, которых нет в таблице, терминальные.
 INTENT_TRANSITIONS: dict[IntentStatus, frozenset[IntentStatus]] = {
-    S.PENDING_APPROVAL: frozenset({S.APPROVED, S.REJECTED, S.EXPIRED, S.INVALIDATED}),
-    S.APPROVED: frozenset({S.EXECUTING, S.INVALIDATED, S.EXPIRED}),
+    S.PENDING_APPROVAL: frozenset({S.APPROVED, S.REJECTED, S.EXPIRED, S.INVALIDATED, S.CANCELLED}),
+    S.APPROVED: frozenset({S.EXECUTING, S.INVALIDATED, S.EXPIRED, S.CANCELLED}),
     S.EXECUTING: frozenset({S.EXECUTED, S.FAILED, S.UNKNOWN}),
     S.UNKNOWN: frozenset({S.EXECUTED, S.FAILED}),
     S.EXECUTED: frozenset({S.ROLLED_BACK}),
 }
+
+DEFAULT_SESSION = "default"
+
+# Base32 Крокфорда: без I, L, O, U — код читают глазами; 256 делится на 32 без смещения.
+_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+BINDING_CODE_LENGTH = 4
 
 _INITIAL_STATUS = {
     Effect.DENY: S.DENIED,
@@ -51,9 +58,18 @@ class Intent:
     decided_by: str | None = None
     decided_at: datetime | None = None
     expires_at: datetime | None = None
+    cancel_reason: str | None = None
+    session: str = DEFAULT_SESSION
 
     def __post_init__(self) -> None:
         self.status = IntentStatus(self.status)
+
+    @property
+    def binding_code(self) -> str:
+        """Аналог `binding_message` из CIBA: человек сверяет код в карточке, панели и шагах
+        агента. Не секрет."""
+        digest = hashlib.sha256(self.id.encode()).digest()[:BINDING_CODE_LENGTH]
+        return "".join(_CODE_ALPHABET[b % len(_CODE_ALPHABET)] for b in digest)
 
     @classmethod
     def create(
@@ -69,6 +85,7 @@ class Intent:
         now: datetime,
         reason: str | None = None,
         expires_at: datetime | None = None,
+        session: str = DEFAULT_SESSION,
     ) -> Intent:
         return cls(
             id=id,
@@ -84,7 +101,13 @@ class Intent:
             updated_at=now,
             reason=reason,
             expires_at=expires_at,
+            session=session,
         )
+
+    def belongs_to(self, agent_id: str, session: str) -> bool:
+        """Заявку видит и отзывает только создавший её сеанс: иначе другой запуск того же агента
+        (под инъекцией) забрал бы одобренный токен и исполнил чужую заявку."""
+        return self.agent_id == agent_id and self.session == session
 
     @property
     def is_terminal(self) -> bool:
@@ -120,6 +143,11 @@ class Intent:
 
     def invalidate(self, at: datetime) -> None:
         self._transition(S.INVALIDATED, at)
+
+    def cancel(self, at: datetime, reason: str | None = None) -> None:
+        """Отзыв агентом не требует человека: он только сужает права."""
+        self._transition(S.CANCELLED, at)
+        self.cancel_reason = reason
 
     def start_execution(self, at: datetime) -> None:
         self._transition(S.EXECUTING, at)

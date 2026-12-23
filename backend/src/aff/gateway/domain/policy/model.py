@@ -82,9 +82,33 @@ class Rule:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadRule:
+    """Разрешение на `/v1/read`: `connector.resource`, `connector.*` или `*`."""
+
+    resource: str
+    agents: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not is_valid_action_pattern(self.resource):
+            raise ValueError(f"read rule: invalid resource pattern {self.resource!r}")
+
+    def allows(self, resource: ActionName, agent_id: str) -> bool:
+        if self.agents is not None and agent_id not in self.agents:
+            return False
+        return resource.matches(self.resource)
+
+
+@dataclass(frozen=True, slots=True)
 class Policy:
     rules: tuple[Rule, ...]
     default_effect: Effect = Effect.DENY
+    reads: tuple[ReadRule, ...] = ()
+
+    def allows_read(self, connector: str, resource: str, agent_id: str) -> bool:
+        """Чтение не в списке `reads` запрещено при любом `default_effect`: человеку
+        на подтверждение чтение не уходит."""
+        name = ActionName(connector, resource)
+        return any(rule.allows(name, agent_id) for rule in self.reads)
 
     def __post_init__(self) -> None:
         if self.default_effect is Effect.ALLOW:

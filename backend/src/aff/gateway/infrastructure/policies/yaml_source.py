@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from aff.gateway.domain.policy.model import Condition, Operator, Policy, Rule
+from aff.gateway.domain.policy.model import Condition, Operator, Policy, ReadRule, Rule
 from aff.gateway.domain.ports.policy_source import LoadedPolicy
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.shared.jsontypes import JsonValue
@@ -34,10 +34,17 @@ class RuleModel(BaseModel):
     conditions: list[ConditionModel] = Field(default_factory=list)
 
 
+class ReadModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resource: str = Field(min_length=1)
+    agents: list[str] | None = None
+
+
 class PolicyModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     default_effect: Effect = Effect.DENY
     rules: list[RuleModel] = Field(default_factory=list)
+    reads: list[ReadModel] = Field(default_factory=list)
 
 
 def to_json_value(value: object) -> JsonValue:
@@ -78,7 +85,11 @@ def parse_policy(text: str) -> Policy:
             )
             for rule in model.rules
         )
-        return Policy(rules=rules, default_effect=model.default_effect)
+        reads = tuple(
+            ReadRule(r.resource, tuple(r.agents) if r.agents is not None else None)
+            for r in model.reads
+        )
+        return Policy(rules=rules, default_effect=model.default_effect, reads=reads)
     except ValueError as exc:
         raise PolicyLoadError(str(exc)) from exc
 

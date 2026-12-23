@@ -3,7 +3,12 @@ base_url_env: CRM_BASE_URL
 auth: {type: bearer, secret_env: CRM_API_KEY}
 demo_controls: true
 resources:
-  customers: {path: /customers, description: Клиенты}
+  customers:
+    path: /customers
+    description: Клиенты
+    agent_fields: [id, name, tier, notes, deleted_at]
+    # прочитавший эти поля сеанс агента помечается (taint)
+    untrusted_fields: [name, notes]
 actions:
   update_customer:
     description: Изменение контактов и уровня клиента

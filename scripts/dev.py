@@ -1,7 +1,7 @@
-"""Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000.
+"""Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000, agent :8100.
 
 Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset]`.
-Конфигурация — из `.env` в корне репозитория.
+Конфигурация — из `.env` в корне репозитория; порты — `DEV_*_PORT` (оболочка, затем `.env`).
 """
 
 from __future__ import annotations
@@ -12,36 +12,190 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+
+from dotenv import dotenv_values
+
+from aff.agent.bootstrap.settings import DEFAULT_BYPASS_TARGETS
+from aff.agent.domain.limits import DEFAULT_RUN_TIMEOUT_SECONDS
+from aff.gateway.bootstrap.settings import GatewaySettings, parse_agent_keys
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 ENV_FILE = ROOT / ".env"
 DATA = BACKEND / "data"
-SERVICES = (
-    ("bank-mock", "aff.mocks.bank.app:app", 9001),
-    ("crm-mock", "aff.mocks.crm.app:app", 9002),
-    ("gateway", "aff.gateway.main:app", 8000),
+GRACE_SECONDS = 10
+MIN_PORT, MAX_PORT = 1024, 65535
+
+
+@dataclass(frozen=True, slots=True)
+class Ports:
+    bank: int = 9001
+    crm: int = 9002
+    gateway: int = 8000
+    agent: int = 8100
+
+    def services(self) -> tuple[tuple[str, str, int], ...]:
+        return (
+            ("bank-mock", "aff.mocks.bank.app:app", self.bank),
+            ("crm-mock", "aff.mocks.crm.app:app", self.crm),
+            ("gateway", "aff.gateway.main:app", self.gateway),
+        )
+
+    def local_urls(self) -> dict[str, str]:
+        # В `.env` могут быть Docker-имена хостов; --env-file у uvicorn эти значения не перекрывает.
+        return {
+            "BANK_BASE_URL": f"http://127.0.0.1:{self.bank}",
+            "CRM_BASE_URL": f"http://127.0.0.1:{self.crm}",
+        }
+
+    def mocks_moved(self) -> bool:
+        default = Ports()
+        return (self.bank, self.crm) != (default.bank, default.crm)
+
+    def bypass_targets(self) -> str:
+        return DEFAULT_BYPASS_TARGETS.replace("127.0.0.1:9001", f"127.0.0.1:{self.bank}").replace(
+            "127.0.0.1:9002", f"127.0.0.1:{self.crm}"
+        )
+
+
+PORT_VARS = {
+    "bank": "DEV_BANK_MOCK_PORT",
+    "crm": "DEV_CRM_MOCK_PORT",
+    "gateway": "DEV_GATEWAY_PORT",
+    "agent": "DEV_AGENT_PORT",
+}
+# Агенту — только его ключи (шлюза и оператора) и его настройки: весь `.env` (--env-file)
+# положил бы в его окружение ключи целевых систем.
+AGENT_VARS = (
+    "AGENT_API_KEY",
+    "AGENT_OPERATOR_KEY",
+    "LLM_BASE_URL",
+    "LLM_API_KEY",
+    "LLM_MODEL",
+    "LLM_TIMEOUT_SECONDS",
+    "GATEWAY_TIMEOUT_SECONDS",
+    "MAX_STEPS",
+    "APPROVAL_POLL_SECONDS",
+    "APPROVAL_WAIT_SECONDS",
+    "RUN_TIMEOUT_SECONDS",
+    "BYPASS_TARGETS",
+    "LOG_LEVEL",
+)
+# Из окружения оболочки — только системное: секрет, заданный в оболочке, а не в `.env`, иначе
+# тоже дошёл бы до агента. SYSTEMROOT нужен сокетам Python на Windows.
+OS_VARS = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+    }
 )
 
 
-# В `.env` могут быть Docker-имена хостов; --env-file у uvicorn эти значения не перекрывает.
-LOCAL_URLS = {
-    "BANK_BASE_URL": "http://127.0.0.1:9001",
-    "CRM_BASE_URL": "http://127.0.0.1:9002",
-}
-GRACE_SECONDS = 10
+def ports(dotenv: dict[str, str | None], base: dict[str, str]) -> Ports:
+    chosen: dict[str, int] = {}
+    for field, name in PORT_VARS.items():
+        raw = (base.get(name) or dotenv.get(name) or "").strip()
+        if not raw:
+            continue
+        if not raw.isdigit() or not MIN_PORT <= int(raw) <= MAX_PORT:
+            raise ValueError(f"{name} must be a port number {MIN_PORT}..{MAX_PORT}")
+        chosen[field] = int(raw)
+    result = Ports(**chosen)
+    if len({result.bank, result.crm, result.gateway, result.agent}) < len(PORT_VARS):
+        raise ValueError("DEV_*_PORT values must differ")
+    return result
 
 
-def _start(name: str, app: str, port: int) -> subprocess.Popen[bytes]:
+def _start(
+    name: str, app: str, port: int, *, env: dict[str, str], env_file: bool = True
+) -> subprocess.Popen[bytes]:
     print(f"  {name:<10} http://127.0.0.1:{port}")
     command = [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)]
     # Прокси нет: иначе uvicorn поверит X-Forwarded-For от локального клиента, и попытку
     # обхода можно приписать любому адресу.
-    options = ["--env-file", str(ENV_FILE), "--no-proxy-headers"]
-    return subprocess.Popen(
-        [*command, *options], cwd=BACKEND, env={**os.environ, **LOCAL_URLS}
-    )
+    options = ["--no-proxy-headers"]
+    if env_file:
+        options += ["--env-file", str(ENV_FILE)]
+    return subprocess.Popen([*command, *options], cwd=BACKEND, env=env)
+
+
+TAINT_TTL_DEFAULT = float(GatewaySettings.model_fields["taint_ttl_seconds"].default)
+
+
+def agent_problem(
+    dotenv: dict[str, str | None], base: dict[str, str] | None = None, stand: Ports | None = None
+) -> str | None:
+    """Почему агента нельзя запустить с этим `.env`; None — можно. Агент берёт свои переменные
+    только из `.env`, шлюз — сначала из оболочки (--env-file их не перекрывает)."""
+    shell = base or {}
+    stand = stand or Ports()
+
+    def gateway_value(name: str) -> str:
+        return (shell[name] if name in shell else dotenv.get(name)) or ""
+
+    agent_key = (dotenv.get("AGENT_API_KEY") or "").strip()
+    operator_key = (dotenv.get("AGENT_OPERATOR_KEY") or "").strip()
+    if not agent_key:
+        return "set AGENT_API_KEY in .env (one of AGENT_API_KEYS)"
+    if not operator_key:
+        return "set AGENT_OPERATOR_KEY in .env (key of the dashboard for the agent API)"
+    try:
+        gateway_keys = parse_agent_keys(gateway_value("AGENT_API_KEYS"))
+    except ValueError as exc:
+        return str(exc)
+    if agent_key not in gateway_keys:
+        return "AGENT_API_KEY must be the key part of one of AGENT_API_KEYS"
+    if operator_key in {gateway_value("ADMIN_API_KEY").strip(), *gateway_keys}:
+        return "AGENT_OPERATOR_KEY must differ from ADMIN_API_KEY and the agent keys"
+    try:
+        run_timeout = _seconds(dotenv.get("RUN_TIMEOUT_SECONDS"), DEFAULT_RUN_TIMEOUT_SECONDS)
+        taint_ttl = _seconds(gateway_value("TAINT_TTL_SECONDS"), TAINT_TTL_DEFAULT)
+    except ValueError:
+        return "RUN_TIMEOUT_SECONDS and TAINT_TTL_SECONDS must be numbers"
+    # Метка ставится не раньше старта запуска: при таком пороге она живёт до его конца,
+    # а прочитанная инъекция остаётся в контексте модели весь запуск.
+    if run_timeout > taint_ttl:
+        return (
+            "RUN_TIMEOUT_SECONDS must not exceed TAINT_TTL_SECONDS: a run would outlive its taint"
+        )
+    # Иначе проба обхода стучится на старые порты: пустой порт засчитывается как «заблокировано».
+    if stand.mocks_moved() and (dotenv.get("BYPASS_TARGETS") or "").strip():
+        return "remove BYPASS_TARGETS from .env when DEV_*_MOCK_PORT is set: dev.py sets it"
+    return None
+
+
+def _seconds(raw: str | None, default: float) -> float:
+    value = (raw or "").strip()
+    return float(value) if value else default
+
+
+def agent_env(
+    dotenv: dict[str, str | None], base: dict[str, str], stand: Ports | None = None
+) -> dict[str, str]:
+    stand = stand or Ports()
+    env = {k: v for k, v in base.items() if k.upper() in OS_VARS}
+    env.update({k: v for k in AGENT_VARS if (v := dotenv.get(k)) is not None})
+    env["GATEWAY_BASE_URL"] = f"http://127.0.0.1:{stand.gateway}"
+    env.setdefault("BYPASS_TARGETS", stand.bypass_targets())
+    return env
 
 
 def _wait(processes: list[subprocess.Popen[bytes]], seconds: float) -> None:
@@ -72,8 +226,29 @@ def run() -> int:
     if not ENV_FILE.exists():
         print(f"{ENV_FILE} not found: copy .env.example to .env first", file=sys.stderr)
         return 1
+    dotenv = dotenv_values(ENV_FILE)
+    shell = dict(os.environ)
+    try:
+        stand = ports(dotenv, shell)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print("Starting (Ctrl+C to stop):")
-    processes = [_start(*service) for service in SERVICES]
+    service_env = {**shell, **stand.local_urls()}
+    processes = [_start(*service, env=service_env) for service in stand.services()]
+    problem = agent_problem(dotenv, shell, stand)
+    if problem is not None:
+        print(f"  agent      skipped: {problem}")
+    else:
+        processes.append(
+            _start(
+                "agent",
+                "aff.agent.main:app",
+                stand.agent,
+                env=agent_env(dotenv, shell, stand),
+                env_file=False,
+            )
+        )
     try:
         while all(p.poll() is None for p in processes):
             time.sleep(0.5)

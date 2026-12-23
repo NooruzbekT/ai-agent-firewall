@@ -18,7 +18,7 @@ from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from tests.fakes.system import FixedClock
 from tests.unit.domain.helpers import TRANSFER, TRANSFER_PARAMS, IntentFactory
 
-TERMINAL = {S.DENIED, S.REJECTED, S.EXPIRED, S.INVALIDATED, S.FAILED, S.ROLLED_BACK}
+TERMINAL = {S.DENIED, S.REJECTED, S.EXPIRED, S.INVALIDATED, S.CANCELLED, S.FAILED, S.ROLLED_BACK}
 
 type Move = Callable[[Intent, FixedClock], None]
 
@@ -27,6 +27,7 @@ MOVES: dict[S, Move] = {
     S.REJECTED: lambda i, c: i.reject("admin", c.now()),
     S.EXPIRED: lambda i, c: i.expire(c.now()),
     S.INVALIDATED: lambda i, c: i.invalidate(c.now()),
+    S.CANCELLED: lambda i, c: i.cancel(c.now()),
     S.EXECUTING: lambda i, c: i.start_execution(c.now()),
     S.EXECUTED: lambda i, c: i.mark_executed(c.now()),
     S.FAILED: lambda i, c: i.mark_failed(c.now()),
@@ -145,3 +146,13 @@ def test_bind_token_expiry_requires_approved(
 ) -> None:
     with pytest.raises(InvalidStateError):
         make_intent(status=status).bind_token_expiry(clock.now())
+
+
+def test_binding_code_is_short_stable_and_readable(make_intent: IntentFactory) -> None:
+    first, second = make_intent(), make_intent()
+
+    assert first.binding_code == replace(first, status=S.EXECUTED).binding_code
+    assert first.binding_code != second.binding_code
+    for code in (first.binding_code, second.binding_code):
+        assert len(code) == 4
+        assert not set(code) & set("ILOU")

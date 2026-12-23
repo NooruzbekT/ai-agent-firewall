@@ -133,6 +133,37 @@ def test_empty_file_is_deny_all() -> None:
     policy = parse_policy("")
     assert policy.rules == ()
     assert policy.default_effect is Effect.DENY
+    assert not policy.allows_read("bank", "accounts", "demo-agent")
+
+
+def test_starting_policy_reads(policy: Policy) -> None:
+    assert policy.allows_read("bank", "accounts", "demo-agent")
+    assert policy.allows_read("crm", "customers", "any-agent")
+    assert not policy.allows_read("bank", "transfers", "demo-agent")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "agents", "connector", "resource", "agent", "allowed"),
+    [
+        ("*", None, "bank", "accounts", "a", True),
+        ("crm.*", None, "crm", "deals", "a", True),
+        ("crm.*", None, "bank", "accounts", "a", False),
+        ("crm.customers", "[b]", "crm", "customers", "a", False),
+        ("crm.customers", "[a, b]", "crm", "customers", "a", True),
+    ],
+)
+def test_read_rules(
+    pattern: str,
+    agents: str | None,
+    connector: str,
+    resource: str,
+    agent: str,
+    allowed: bool,
+) -> None:
+    scope = f", agents: {agents}" if agents else ""
+    policy = parse_policy(f"reads: [{{resource: '{pattern}'{scope}}}]")
+
+    assert policy.allows_read(connector, resource, agent) is allowed
 
 
 @pytest.mark.parametrize(
@@ -155,6 +186,9 @@ def test_empty_file_is_deny_all() -> None:
         " conditions: [{field: a, op: gt, value: '10'}]}]",
         "rules: [{id: r, action: '*', effect: deny,"
         " conditions: [{field: a, op: matches, value: '(a+)+'}]}]",
+        "reads: [{resource: 'bank.'}]",
+        "reads: [{resource: bank.accounts, effect: allow}]",
+        "reads: [bank.accounts]",
     ],
 )
 def test_invalid_policies_are_rejected(text: str) -> None:

@@ -92,6 +92,8 @@ class ResourceModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str = Field(pattern=r"^/[^{}]*$")
     description: str = ""
+    agent_fields: list[str] = Field(default_factory=list)
+    untrusted_fields: list[str] = Field(default_factory=list)
 
 
 class ActionModel(BaseModel):
@@ -261,9 +263,12 @@ def parse_manifest(data: object) -> ConnectorManifest:
     http = {name: a.http for name, a in model.actions.items() if a.http is not None}
     if http and len(http) != len(model.actions):
         raise ManifestError(f"{model.connector}: either every action has `http` or none does")
-    for name in model.resources:
+    for name, resource in model.resources.items():
         if not _NAME_RE.fullmatch(name):
             raise ManifestError(f"{model.connector}: invalid resource name {name!r}")
+        for field_name in (*resource.agent_fields, *resource.untrusted_fields):
+            if not _NAME_RE.fullmatch(field_name):
+                raise ManifestError(f"{model.connector}.{name}: invalid field {field_name!r}")
     return ConnectorManifest(
         model.connector,
         model.base_url_env,

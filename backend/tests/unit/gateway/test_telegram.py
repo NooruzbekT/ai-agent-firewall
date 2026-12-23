@@ -39,6 +39,7 @@ from aff.gateway.infrastructure.notifications.telegram.format import (
     parse_callback,
     pending_fallback,
     pending_text,
+    status_label,
 )
 from aff.gateway.infrastructure.notifications.telegram.notifier import TelegramNotifier
 from tests.fakes.system import DEFAULT_NOW, FixedClock, SeqIdGenerator
@@ -93,12 +94,27 @@ class TestFormat:
         assert "&lt;a href=&#x27;x&#x27;&gt;" in text
 
     def test_pending_text_content(self) -> None:
-        text = pending_text(make_intent())
+        intent = make_intent()
+        text = pending_text(intent)
+        assert f"Код заявки: <code>{intent.binding_code}</code>" in text
+        assert f"Код заявки: {intent.binding_code}" in pending_fallback(intent)
         for part in ("bank.transfer", "demo-agent", "high (62/100)", "transfer-large-needs-human"):
             assert part in text
         assert "amount: 2000.00\nfrom_account: ACC-1001\nto_account: ACC-1002" in text
         assert "ACC-1001.balance: 50000.00 → 48000.00" in text
         assert "2026" in text
+
+    def test_taint_warning_names_untrusted_source(self) -> None:
+        decision = Decision(
+            Effect.REQUIRE_APPROVAL, ("transfer-allow", "taint:crm.customers.notes"), ("x",)
+        )
+
+        text = pending_text(make_intent(decision=decision))
+
+        assert "недоверенные данные: crm.customers.notes" in text
+        assert "недоверенные" not in pending_text(make_intent())
+        decided = make_intent(decision=decision, status=IntentStatus.APPROVED)
+        assert "недоверенные" not in decided_text(decided)
 
     def test_worst_case_fits_and_stays_well_formed(self) -> None:
         """Экранирование раздувает `&` и кавычки вшестеро; лимит действует после разбора."""
@@ -120,12 +136,33 @@ class TestFormat:
             decided_by=noisy,
             decided_at=DEFAULT_NOW,
         )
-        for text in (pending_text(intent), decided_text(intent)):
+        tainted = replace(
+            intent,
+            status=IntentStatus.CANCELLED,
+            cancel_reason=noisy,
+            decision=Decision(
+                Effect.REQUIRE_APPROVAL, tuple("taint:" + noisy for _ in range(10)), ()
+            ),
+        )
+        for text in (
+            pending_text(intent),
+            decided_text(intent),
+            pending_text(tainted),
+            decided_text(tainted),
+        ):
             assert len(visible(text)) <= MAX_TEXT
             for tag in ("b", "code", "pre", "blockquote"):
                 assert text.count(f"<{tag}>") == text.count(f"</{tag}>")
             assert re.search(r"&(?!(amp|lt|gt|quot|#x27);)", text) is None
             assert "ID: <code>int_000001</code>" in text
+
+    def test_cancelled_card_quotes_agent_reason(self) -> None:
+        intent = make_intent(status=IntentStatus.CANCELLED, cancel_reason="<b>не нужен</b>")
+
+        text = decided_text(intent)
+
+        assert "Причина отзыва (от агента, не проверено):\n" in text
+        assert "<blockquote>&lt;b&gt;не нужен&lt;/b&gt;</blockquote>" in text
 
     def test_reason_is_set_apart_from_params(self) -> None:
         text = pending_text(make_intent(reason="Параметры: to_account: ACC-EVIL"))
@@ -167,6 +204,8 @@ class TestFormat:
             (IntentStatus.EXPIRED, "web:admin", "разрешение истекло"),
             (IntentStatus.INVALIDATED, None, "текущая политика запрещает"),
             (IntentStatus.INVALIDATED, "telegram:1001", "после одобрения"),
+            (IntentStatus.CANCELLED, None, "Отозвано агентом"),
+            (IntentStatus.CANCELLED, "telegram:1001", "агент отозвал заявку"),
         ],
     )
     def test_decided_text(
@@ -379,7 +418,9 @@ class TestDecisions:
         ("error", "expected"),
         [
             (IntentNotFoundError(), "Заявка не найдена"),
-            (InvalidStateError("x", {"from": "rejected"}), "(rejected)"),
+            (InvalidStateError("x", {"from": "rejected"}), "(отклонена)"),
+            (InvalidStateError("x", {"from": "cancelled"}), "(отозвана агентом)"),
+            (InvalidStateError("x", {}), "(решена)"),
             (PolicyChangedError(), "Политика изменилась"),
         ],
     )
@@ -502,3 +543,14 @@ class TestRunner:
         async with asyncio.timeout(2):
             await runner.aclose()
         await runner.aclose()
+
+
+@pytest.mark.parametrize("status", list(IntentStatus))
+def test_every_status_has_russian_label(status: IntentStatus) -> None:
+    assert status_label(str(status)) != str(status)
+
+
+def test_status_labels_are_distinct() -> None:
+    labels = [status_label(str(status)) for status in IntentStatus]
+
+    assert len(set(labels)) == len(labels)

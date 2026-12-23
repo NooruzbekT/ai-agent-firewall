@@ -69,6 +69,14 @@ class DemoControls(Protocol):
 class ResourceInfo:
     name: str
     description: str = ""
+    # Что из данных ресурса видит агент через /v1/read; остальное скрыто.
+    agent_fields: frozenset[str] = frozenset()
+    # Прочитавший сеанс помечается; поле вне `agent_fields` не помечает.
+    untrusted_fields: frozenset[str] = frozenset()
+
+    def taint_sources(self, connector: str) -> tuple[str, ...]:
+        visible = self.untrusted_fields & self.agent_fields
+        return tuple(f"{connector}.{self.name}.{f}" for f in sorted(visible))
 
 
 @runtime_checkable

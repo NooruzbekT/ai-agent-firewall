@@ -11,6 +11,7 @@ from typing import Final
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from aff.gateway.domain.entities.intent import Intent
+from aff.gateway.domain.services.decision_combiner import RULE_TAINT_PREFIX
 from aff.gateway.domain.value_objects.enums import IntentStatus
 
 APPROVE: Final = "approve"
@@ -32,8 +33,28 @@ MAX_PATH = 60
 MAX_VALUE = 60
 MAX_ERROR = 200
 MAX_ALERT_DETAILS = 10
+MAX_TAINT = 100
+MAX_CANCEL_REASON = 100
 
 _RISK = {"low": "🟢", "medium": "🟡", "high": "🟠", "critical": "🔴"}
+_STATUS: dict[str, str] = {
+    IntentStatus.DENIED: "запрещена политикой",
+    IntentStatus.PENDING_APPROVAL: "ждёт решения",
+    IntentStatus.APPROVED: "уже одобрена",
+    IntentStatus.REJECTED: "отклонена",
+    IntentStatus.EXECUTING: "исполняется",
+    IntentStatus.EXECUTED: "исполнена",
+    IntentStatus.FAILED: "не исполнилась",
+    IntentStatus.UNKNOWN: "исход неизвестен",
+    IntentStatus.INVALIDATED: "закрыта шлюзом",
+    IntentStatus.CANCELLED: "отозвана агентом",
+    IntentStatus.EXPIRED: "истекла",
+    IntentStatus.ROLLED_BACK: "откатана",
+}
+
+
+def status_label(status: str) -> str:
+    return _STATUS.get(status, status)
 
 
 def callback_data(decision: str, intent_id: str) -> str:
@@ -96,9 +117,10 @@ def _time(at: datetime | None) -> str:
     return at.strftime("%Y-%m-%d %H:%M:%S UTC") if at else "—"
 
 
-def _body(intent: Intent) -> list[str]:
+def _body(intent: Intent, *, warn_taint: bool = False) -> list[str]:
     risk = intent.risk
     lines = [
+        f"Код заявки: <code>{escape(intent.binding_code)}</code>",
         f"Действие: <code>{_safe(str(intent.action), MAX_ID)}</code>",
         f"Агент: <code>{_safe(intent.agent_id, MAX_ID)}</code>",
         f"Риск: {_RISK.get(str(risk.level), '')} {escape(str(risk.level))} ({risk.score}/100)",
@@ -107,6 +129,18 @@ def _body(intent: Intent) -> list[str]:
         lines.append("Факторы: " + _safe("; ".join(risk.factors), MAX_LIST))
     if intent.decision.matched_rules:
         lines.append("Правила: " + _safe(", ".join(intent.decision.matched_rules), MAX_LIST))
+    tainted = [
+        r.removeprefix(RULE_TAINT_PREFIX)
+        for r in intent.decision.matched_rules
+        if r.startswith(RULE_TAINT_PREFIX)
+    ]
+    # Только тому, кто решает: после решения строка не нужна и съедала бы лимит текста.
+    if warn_taint and tainted:
+        lines.append(
+            "⚠️ Перед заявкой агент читал недоверенные данные: "
+            + _safe(", ".join(tainted), MAX_TAINT)
+            + ". Проверьте, не из них ли взяты параметры."
+        )
     if intent.reason:
         lines.append(
             "Обоснование агента (не проверено):\n"
@@ -131,7 +165,7 @@ def _body(intent: Intent) -> list[str]:
 
 def pending_text(intent: Intent) -> str:
     head = ["🛡 <b>Требуется подтверждение</b>", f"Решить до: {_time(intent.expires_at)}"]
-    return "\n".join(head + _body(intent))
+    return "\n".join(head + _body(intent, warn_taint=True))
 
 
 def _outcome(intent: Intent) -> tuple[str, str]:
@@ -156,19 +190,30 @@ def _outcome(intent: Intent) -> tuple[str, str]:
             return "⛔ Закрыто шлюзом: текущая политика запрещает действие", _time(
                 intent.updated_at
             )
+        case IntentStatus.CANCELLED if intent.decided_by:
+            return "↩️ Одобрено, но агент отозвал заявку", who
+        case IntentStatus.CANCELLED:
+            return "↩️ Отозвано агентом", _time(intent.updated_at)
         case _:
             return f"📌 Статус: {intent.status}", _time(intent.updated_at)
 
 
 def decided_text(intent: Intent) -> str:
     label, when = _outcome(intent)
-    return "\n".join([f"<b>{escape(label)}</b> — {escape(when)}", *_body(intent)])
+    head = [f"<b>{escape(label)}</b> — {escape(when)}"]
+    if intent.status is IntentStatus.CANCELLED and intent.cancel_reason:
+        head.append(
+            "Причина отзыва (от агента, не проверено):\n"
+            f"<blockquote>{_safe(intent.cancel_reason, MAX_CANCEL_REASON)}</blockquote>"
+        )
+    return "\n".join([*head, *_body(intent)])
 
 
 def _fallback(first: str, intent: Intent) -> str:
     return "\n".join(
         [
             first,
+            f"Код заявки: {intent.binding_code}",
             f"Действие: {_clip(str(intent.action), MAX_ID)}",
             f"ID: {_clip(intent.id, MAX_ID)}",
             "Подробности — в веб-панели.",

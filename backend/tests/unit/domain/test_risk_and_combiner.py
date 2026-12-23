@@ -6,11 +6,13 @@ from decimal import Decimal
 import pytest
 
 from aff.gateway.domain.connectors import ActionSpec, FieldSpec, FieldType, SimulationResult
+from aff.gateway.domain.ports.connector import ResourceInfo
 from aff.gateway.domain.services.decision_combiner import (
     RULE_IRREVERSIBLE,
     RULE_NO_SIMULATION,
     RULE_SHADOW_FAILED,
     RULE_SIMULATION,
+    RULE_TAINT_PREFIX,
     combine,
 )
 from aff.gateway.domain.services.risk_scorer import RiskContext, score
@@ -156,3 +158,43 @@ class TestCombiner:
         deny = Decision.deny("no", "no-account-closure")
         spec = replace(TRANSFER_SPEC, reversibility=Reversibility.IRREVERSIBLE)
         assert combine(deny, spec, sim()) == deny
+
+
+class TestTaint:
+    ALLOW = Decision(Effect.ALLOW, ("transfer-allow",), ("ok",))
+    SOURCE = "crm.customers.notes"
+
+    def test_untrusted_read_sends_allowed_action_to_human(self) -> None:
+        decision = combine(self.ALLOW, TRANSFER_SPEC, sim(), (self.SOURCE,))
+        assert decision.effect is Effect.REQUIRE_APPROVAL
+        assert decision.matched_rules[-1] == RULE_TAINT_PREFIX + self.SOURCE
+
+    def test_marks_approval_that_is_already_required(self) -> None:
+        pending = Decision(Effect.REQUIRE_APPROVAL, ("delete-needs-human",), ("human",))
+        decision = combine(pending, TRANSFER_SPEC, sim(), (self.SOURCE,))
+        assert decision.effect is Effect.REQUIRE_APPROVAL
+        assert decision.matched_rules == ("delete-needs-human", RULE_TAINT_PREFIX + self.SOURCE)
+
+    def test_deny_stays_unchanged(self) -> None:
+        deny = Decision.deny("no", "transfer-recipient-allowlist")
+        assert combine(deny, TRANSFER_SPEC, sim(), (self.SOURCE,)) == deny
+
+    def test_clean_session_keeps_policy(self) -> None:
+        assert combine(self.ALLOW, TRANSFER_SPEC, sim(), ()) == self.ALLOW
+
+
+@pytest.mark.parametrize(
+    ("agent_fields", "expected"),
+    [
+        (frozenset({"id", "notes"}), ("crm.customers.notes",)),
+        (frozenset({"id"}), ()),
+    ],
+    ids=["visible", "hidden"],
+)
+def test_only_visible_untrusted_fields_taint(
+    agent_fields: frozenset[str], expected: tuple[str, ...]
+) -> None:
+    info = ResourceInfo(
+        "customers", agent_fields=agent_fields, untrusted_fields=frozenset({"notes"})
+    )
+    assert info.taint_sources("crm") == expected

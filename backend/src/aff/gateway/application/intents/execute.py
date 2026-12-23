@@ -206,7 +206,7 @@ class ExecuteIntent:
     async def _explain_tokenless(uow: UnitOfWork, ctx: AgentContext, intent_id: str) -> None:
         """У отклонённых и ожидающих заявок токена нет: в ответе — настоящая причина."""
         intent = await uow.intents.get(intent_id)
-        if intent is None or intent.agent_id != ctx.agent_id:
+        if intent is None or not intent.belongs_to(ctx.agent_id, ctx.session):
             return
         if intent.status in (IntentStatus.DENIED, IntentStatus.PENDING_APPROVAL):
             intent.assert_executable()

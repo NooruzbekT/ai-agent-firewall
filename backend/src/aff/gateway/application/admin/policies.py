@@ -3,10 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from aff.gateway.application.audit import AuditWriter
-from aff.gateway.application.policies import PolicyHolder
+from aff.gateway.application.policies import PolicyHolder, policy_warnings
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.errors import InvalidParamsError
-from aff.gateway.domain.policy.lint import schema_warnings
 from aff.gateway.domain.policy.model import Policy
 from aff.gateway.domain.ports.connector import ConnectorRegistry
 from aff.gateway.domain.ports.uow import UnitOfWorkFactory
@@ -61,8 +60,7 @@ class PolicyAdmin:
         return ActivePolicy(policy, self._holder.raw, warnings)
 
     def _warnings(self, policy: Policy) -> tuple[str, ...]:
-        specs = [spec for c in self._registry.all() for spec in c.actions()]
-        return schema_warnings(policy, specs)
+        return policy_warnings(policy, self._registry)
 
     async def _record(self, by: str, data: JsonObject, request_id: str | None) -> None:
         async with self._uow() as uow:
