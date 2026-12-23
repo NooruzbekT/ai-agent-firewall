@@ -46,6 +46,21 @@ async def test_cancelled_approved_intent_token_is_dead(gateway: Gateway) -> None
     assert "operation_started" not in await gateway.events(intent_id)
 
 
+async def test_withdrawn_requests_still_count_against_the_cap(gateway: Gateway) -> None:
+    ids = [
+        (await gateway.preview("bank.transfer", LARGE)).json()["intent"]["id"] for _ in range(20)
+    ]
+    await _cancel(gateway, ids[0])
+
+    blocked = await gateway.preview("bank.transfer", LARGE)
+    gateway.clock.advance(601)
+    later = await gateway.preview("bank.transfer", LARGE)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "too_many_pending"
+    assert later.json()["intent"]["status"] == "pending_approval"
+
+
 async def test_human_approved_intent_card_is_updated(gateway: Gateway) -> None:
     intent_id = (await gateway.preview("bank.transfer", LARGE)).json()["intent"]["id"]
     await gateway.operator.post(f"/admin/intents/{intent_id}/approve")

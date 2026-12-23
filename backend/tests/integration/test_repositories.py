@@ -34,7 +34,7 @@ from aff.gateway.infrastructure.db.session import create_engine, session_factory
 from aff.gateway.infrastructure.db.telegram_messages import SqlTelegramMessages
 from aff.gateway.infrastructure.db.uow import SqlUnitOfWorkFactory
 from tests.fakes.system import DEFAULT_NOW
-from tests.fakes.uow import TEST_AUDIT_CHAIN
+from tests.fakes.uow import TEST_AUDIT_CHAIN, InMemoryUnitOfWorkFactory
 
 TRANSFER = ActionName("bank", "transfer")
 
@@ -292,6 +292,34 @@ async def test_read_only_unit_of_work_does_not_block_writers(
         assert await reader.audit.count(AuditFilter()) == 2
 
 
+@pytest.mark.parametrize("backend", ["sql", "fake"])
+async def test_withdrawn_requests_count_as_pending_until_expiry(
+    uow: SqlUnitOfWorkFactory, backend: str
+) -> None:
+    factory = uow if backend == "sql" else InMemoryUnitOfWorkFactory()
+    later = DEFAULT_NOW + timedelta(seconds=600)
+    asked = Decision(Effect.REQUIRE_APPROVAL, ("transfer-large",), ("big",))
+    cancelled = {"status": IntentStatus.CANCELLED, "decision": asked, "expires_at": later}
+    async with factory() as tx:
+        for n, changes in enumerate(
+            [
+                {"status": IntentStatus.PENDING_APPROVAL, "decision": asked},
+                cancelled,
+                {**cancelled, "expires_at": DEFAULT_NOW},
+                {**cancelled, "decision": Decision(Effect.ALLOW, ("transfer-allow",), ("ok",))},
+                {**cancelled, "decided_by": "admin:ops"},
+                {"status": IntentStatus.PENDING_APPROVAL, "decision": asked, "agent_id": "b"},
+            ],
+            start=1,
+        ):
+            await tx.intents.add(make_intent(f"int_{n:06d}", **changes))
+        await tx.commit()
+
+    async with factory() as tx:
+        assert await tx.intents.count_pending("demo-agent", DEFAULT_NOW) == 2
+        assert await tx.intents.count_pending("demo-agent", later) == 1
+
+
 async def test_counts(uow: SqlUnitOfWorkFactory) -> None:
     async with uow() as tx:
         await tx.intents.add(make_intent("int_000001"))
@@ -309,7 +337,7 @@ async def test_counts(uow: SqlUnitOfWorkFactory) -> None:
             IntentStatus.DENIED: 1,
             IntentStatus.PENDING_APPROVAL: 2,
         }
-        assert await tx.intents.count_pending("demo-agent") == 1
+        assert await tx.intents.count_pending("demo-agent", DEFAULT_NOW) == 1
         assert await tx.operations.count_by_status() == {}
         assert await tx.audit.count(AuditFilter()) == 3
         assert await tx.audit.count(AuditFilter(events=(AuditEventType.AGENT_REQUEST,))) == 3

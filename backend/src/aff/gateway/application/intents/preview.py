@@ -135,7 +135,7 @@ class PreviewIntent:
             )
             now = self._clock.now()
             pending = decision.effect is Effect.REQUIRE_APPROVAL
-            if pending and await uow.intents.count_pending(ctx.agent_id) >= self._max_pending:
+            if pending and await uow.intents.count_pending(ctx.agent_id, now) >= self._max_pending:
                 await self._audit.agent_request(
                     uow,
                     ctx,

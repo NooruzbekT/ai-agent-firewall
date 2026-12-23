@@ -224,6 +224,22 @@ class TestPreview:
         assert STATUS[ErrorCode.TOO_MANY_PENDING] == 429
         allowed = await app.preview(AGENT, PreviewCommand("bank.transfer", TRANSFER))
         assert allowed.intent.status is IntentStatus.APPROVED
+
+    async def test_withdrawn_request_keeps_its_slot_until_it_would_expire(self, app: App) -> None:
+        app.preview._max_pending = 1
+        big = PreviewCommand("bank.transfer", {**TRANSFER, "amount": "2000"})
+        withdrawn = (await app.preview(AGENT, big)).intent.id
+        auto = (await app.preview(AGENT, PreviewCommand("bank.transfer", TRANSFER))).intent.id
+        for intent_id in (withdrawn, auto):
+            app.uow.store.intents[intent_id].cancel(app.clock.now())
+
+        with pytest.raises(TooManyPendingError):
+            await app.preview(AGENT, big)
+        app.clock.advance(599)
+        with pytest.raises(TooManyPendingError):
+            await app.preview(AGENT, big)
+        app.clock.advance(1)
+        assert (await app.preview(AGENT, big)).intent.status is IntentStatus.PENDING_APPROVAL
         other = await app.preview(OTHER, big)
         assert other.intent.status is IntentStatus.PENDING_APPROVAL
 

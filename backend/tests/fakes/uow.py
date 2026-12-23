@@ -33,6 +33,7 @@ from aff.gateway.domain.ports.repositories import (
 )
 from aff.gateway.domain.services.audit_chain import GENESIS_HASH, AuditChain
 from aff.gateway.domain.value_objects.action_name import ActionName
+from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
 from tests.fakes.system import DEFAULT_NOW
 
@@ -91,9 +92,19 @@ class _Intents:
             if i.decided_by is not None and i.decided_at is not None and i.decided_at >= since
         ]
 
-    async def count_pending(self, agent_id: str) -> int:
+    async def count_pending(self, agent_id: str, now: datetime) -> int:
         return sum(
-            i.agent_id == agent_id and i.status is IntentStatus.PENDING_APPROVAL
+            i.agent_id == agent_id
+            and (
+                i.status is IntentStatus.PENDING_APPROVAL
+                or (
+                    i.status is IntentStatus.CANCELLED
+                    and i.decided_by is None
+                    and i.decision.effect is Effect.REQUIRE_APPROVAL
+                    and i.expires_at is not None
+                    and i.expires_at > now
+                )
+            )
             for i in self._s.intents.values()
         )
 

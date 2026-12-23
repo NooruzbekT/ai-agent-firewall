@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, RowMapping, Select, func, insert, select, update
+from sqlalchemy import ColumnElement, RowMapping, Select, and_, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aff.gateway.domain.entities.audit_event import (
@@ -28,6 +28,7 @@ from aff.gateway.domain.ports.repositories import (
 )
 from aff.gateway.domain.services.audit_chain import GENESIS_HASH, AuditChain
 from aff.gateway.domain.value_objects.action_name import ActionName
+from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
 from aff.gateway.infrastructure.db import mappers
 from aff.gateway.infrastructure.db.models import (
@@ -127,13 +128,19 @@ class SqlIntentRepository:
             if decided is not None
         ]
 
-    async def count_pending(self, agent_id: str) -> int:
+    async def count_pending(self, agent_id: str, now: datetime) -> int:
+        withdrawn = and_(
+            IntentRow.status == str(IntentStatus.CANCELLED),
+            IntentRow.decided_by.is_(None),
+            func.json_extract(IntentRow.decision_json, "$.effect") == str(Effect.REQUIRE_APPROVAL),
+            IntentRow.expires_at > now,
+        )
         stmt = (
             select(func.count())
             .select_from(IntentRow)
             .where(
                 IntentRow.agent_id == agent_id,
-                IntentRow.status == str(IntentStatus.PENDING_APPROVAL),
+                or_(IntentRow.status == str(IntentStatus.PENDING_APPROVAL), withdrawn),
             )
         )
         return int((await self._session.execute(stmt)).scalar_one())
