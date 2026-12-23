@@ -1,4 +1,5 @@
-"""Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000, agent :8100.
+"""Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000, agent :8100,
+дашборд (Vite) :5173 — если в frontend/ установлены зависимости.
 
 Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset]`.
 Конфигурация — из `.env` в корне репозитория; порты — `DEV_*_PORT` (оболочка, затем `.env`).
@@ -24,6 +25,8 @@ from aff.gateway.bootstrap.settings import GatewaySettings, parse_agent_keys
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 ENV_FILE = ROOT / ".env"
+FRONTEND = ROOT / "frontend"
+VITE = FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"
 DATA = BACKEND / "data"
 GRACE_SECONDS = 10
 MIN_PORT, MAX_PORT = 1024, 65535
@@ -35,6 +38,7 @@ class Ports:
     crm: int = 9002
     gateway: int = 8000
     agent: int = 8100
+    web: int = 5173
 
     def services(self) -> tuple[tuple[str, str, int], ...]:
         return (
@@ -65,6 +69,7 @@ PORT_VARS = {
     "crm": "DEV_CRM_MOCK_PORT",
     "gateway": "DEV_GATEWAY_PORT",
     "agent": "DEV_AGENT_PORT",
+    "web": "DEV_WEB_PORT",
 }
 # Агенту — только его ключи (шлюза и оператора) и его настройки: весь `.env` (--env-file)
 # положил бы в его окружение ключи целевых систем.
@@ -119,7 +124,7 @@ def ports(dotenv: dict[str, str | None], base: dict[str, str]) -> Ports:
             raise ValueError(f"{name} must be a port number {MIN_PORT}..{MAX_PORT}")
         chosen[field] = int(raw)
     result = Ports(**chosen)
-    if len({result.bank, result.crm, result.gateway, result.agent}) < len(PORT_VARS):
+    if len({result.bank, result.crm, result.gateway, result.agent, result.web}) < len(PORT_VARS):
         raise ValueError("DEV_*_PORT values must differ")
     return result
 
@@ -198,6 +203,30 @@ def agent_env(
     return env
 
 
+def web_command(node: str | None) -> list[str] | None:
+    """Vite запускается через node, а не npm: npm.cmd на Windows спросил бы о прерывании
+    пакетного файла на Ctrl+C."""
+    if node is None or not VITE.exists():
+        return None
+    return [node, str(VITE), "--strictPort"]
+
+
+def web_env(dotenv: dict[str, str | None], base: dict[str, str], stand: Ports) -> dict[str, str]:
+    # Ключи прокси Vite читает сам из корневого `.env`, но оболочка у него главнее. Агент видит
+    # ключ оператора только из `.env` (`agent_env`): ключ оболочки дал бы прокси чужой ключ и 401.
+    env = {k: v for k, v in base.items() if k != "AGENT_OPERATOR_KEY"}
+    if (operator_key := dotenv.get("AGENT_OPERATOR_KEY")) is not None:
+        env["AGENT_OPERATOR_KEY"] = operator_key
+    env.update(
+        {
+            "DEV_GATEWAY_PORT": str(stand.gateway),
+            "DEV_AGENT_PORT": str(stand.agent),
+            "DEV_WEB_PORT": str(stand.web),
+        }
+    )
+    return env
+
+
 def _wait(processes: list[subprocess.Popen[bytes]], seconds: float) -> None:
     deadline = time.monotonic() + seconds
     for process in processes:
@@ -249,6 +278,12 @@ def run() -> int:
                 env_file=False,
             )
         )
+    command = web_command(shutil.which("node"))
+    if command is None:
+        print("  web        skipped: run `npm ci` in frontend/ (needs Node.js)")
+    else:
+        print(f"  web        http://127.0.0.1:{stand.web}")
+        processes.append(subprocess.Popen(command, cwd=FRONTEND, env=web_env(dotenv, shell, stand)))
     try:
         while all(p.poll() is None for p in processes):
             time.sleep(0.5)

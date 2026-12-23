@@ -1,0 +1,24 @@
+.params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--sp-3);
+  margin: 0;
+  font-size: var(--fs-s);
+}
+
+.item {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.key {
+  color: var(--muted);
+}
+
+.value {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}

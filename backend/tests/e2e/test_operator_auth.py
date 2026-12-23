@@ -35,6 +35,13 @@ async def test_every_agent_route_needs_operator_key(stack: Stack, key: str | Non
     assert await stack.gateway.events() == []
 
 
+async def test_openapi_names_run_enums(stack: Stack) -> None:
+    schemas = (await stack.client.get("/openapi.json")).json()["components"]["schemas"]
+
+    for name in ("RunMode", "RunStatus", "StepKind", "ProbeOutcome", "GatewayOutcomeView"):
+        assert name in schemas, name
+
+
 async def test_health_is_open(stack: Stack) -> None:
     stack.client.headers.pop("X-Operator-Key")
 

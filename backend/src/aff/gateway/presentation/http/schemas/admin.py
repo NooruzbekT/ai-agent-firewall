@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import ConfigDict, JsonValue
@@ -9,14 +10,26 @@ from aff.gateway.application.admin.connectors import ConnectorStatus
 from aff.gateway.application.admin.policies import ActivePolicy
 from aff.gateway.application.admin.queries import IntentDetails
 from aff.gateway.application.admin.summary import APPROVAL_STATS_WINDOW, Summary
-from aff.gateway.domain.entities.audit_event import AuditRecord, ChainVerification
+from aff.gateway.domain.entities.audit_event import (
+    AuditEventType,
+    AuditRecord,
+    ChainVerification,
+)
+from aff.gateway.domain.policy.model import Operator
+from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 from aff.gateway.presentation.http.schemas.catalog import ActionView
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.gateway.presentation.http.schemas.intents import IntentView, OperationView
 from aff.shared.api import ApiModel
 
-ChaosMode = Literal["none", "error_500", "timeout", "slow", "fail_compensation"]
+
+class ChaosMode(StrEnum):
+    NONE = "none"
+    ERROR_500 = "error_500"
+    TIMEOUT = "timeout"
+    SLOW = "slow"
+    FAIL_COMPENSATION = "fail_compensation"
 
 
 class IntentsPage(ApiModel):
@@ -46,7 +59,7 @@ class AuditEventView(ApiModel):
     id: str
     seq: int
     ts: datetime
-    event: str
+    event: AuditEventType
     actor: str
     agent_id: str | None = None
     intent_id: str | None = None
@@ -63,7 +76,7 @@ class AuditEventView(ApiModel):
             id=event.id,
             seq=record.seq,
             ts=event.ts,
-            event=str(event.event),
+            event=event.event,
             actor=event.actor,
             agent_id=event.agent_id,
             intent_id=event.intent_id,
@@ -98,14 +111,14 @@ class AuditVerifyView(ApiModel):
 
 class ConditionView(ApiModel):
     field: str
-    op: str
+    op: Operator
     value: JsonValue
 
 
 class RuleView(ApiModel):
     id: str
     action: str
-    effect: Literal["allow", "require_approval", "deny"]
+    effect: Effect
     reason: str | None = None
     agents: list[str] | None = None
     conditions: list[ConditionView]
@@ -163,11 +176,19 @@ class ResourceInfoView(ApiModel):
     untrusted_fields: list[str]
 
 
+def _chaos(mode: str | None) -> ChaosMode | None:
+    """Режим сбоя сообщает цель: незнакомое значение — None, а не 500 всей страницы."""
+    try:
+        return ChaosMode(mode) if mode is not None else None
+    except ValueError:
+        return None
+
+
 class ConnectorView(ApiModel):
     name: str
     healthy: bool
     demo_controls: bool
-    chaos_mode: str | None = None
+    chaos_mode: ChaosMode | None = None
     resources: list[ResourceInfoView]
     actions: list[ActionView]
 
@@ -177,7 +198,7 @@ class ConnectorView(ApiModel):
             name=status.name,
             healthy=status.healthy,
             demo_controls=status.demo_controls,
-            chaos_mode=status.chaos_mode,
+            chaos_mode=_chaos(status.chaos_mode),
             resources=[
                 ResourceInfoView(
                     name=r.name,

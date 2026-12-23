@@ -1,0 +1,87 @@
+.list {
+  display: grid;
+  margin: 0;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+}
+
+.row:first-child {
+  padding-top: 0;
+}
+
+.row dt {
+  color: var(--muted);
+}
+
+.row dd {
+  margin: 0;
+  font-size: var(--fs-l);
+  font-weight: 600;
+}
+
+.allow dd {
+  color: #86efac;
+}
+.approval dd {
+  color: #fcd34d;
+}
+.deny dd {
+  color: #fca5a5;
+}
+.rollback dd {
+  color: #93c5fd;
+}
+
+.section {
+  margin-top: var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: 500;
+}
+
+.approvals {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.meter {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.meterFill {
+  height: 100%;
+  background: var(--allow);
+  transition: width var(--dur-slow) var(--ease-out);
+}
+
+.line {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-size: var(--fs-s);
+}
+
+.line span:first-child {
+  color: var(--muted);
+}
+
+.fatigue {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius);
+  background: color-mix(in oklab, var(--approval) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--approval) 40%, transparent);
+  color: #fde7b5;
+  font-size: var(--fs-s);
+}

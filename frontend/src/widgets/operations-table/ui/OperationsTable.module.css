@@ -1,0 +1,32 @@
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.link {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.compensation {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.compensationError {
+  color: #fca5a5;
+  font-size: var(--fs-xs);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

@@ -1,0 +1,55 @@
+.dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+.pulse::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--c);
+  opacity: 0;
+  animation: pulse 1.8s var(--ease-out) infinite;
+}
+
+@keyframes pulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse::after {
+    animation: none;
+  }
+}
+
+.allow {
+  --c: var(--allow);
+}
+.approval {
+  --c: var(--approval);
+}
+.deny {
+  --c: var(--deny);
+}
+.rollback {
+  --c: var(--rollback);
+}
+.unknown {
+  --c: var(--unknown);
+}
+.neutral {
+  --c: var(--faint);
+}

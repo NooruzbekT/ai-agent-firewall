@@ -1,0 +1,39 @@
+.skeleton {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+}
+
+.line {
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--hover) 0%, var(--raised) 50%, var(--hover) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line {
+    animation: none;
+  }
+}
+
+.error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  color: var(--muted);
+}
+
+.errorTitle {
+  color: #fecaca;
+  font-weight: 500;
+}

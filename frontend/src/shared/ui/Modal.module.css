@@ -1,0 +1,78 @@
+.dialog {
+  width: min(520px, calc(100vw - 48px));
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-l);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow-overlay);
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out),
+    overlay var(--dur) allow-discrete,
+    display var(--dur) allow-discrete;
+}
+
+.dialog:not([open]) {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+  transition-timing-function: var(--ease-in);
+  transition-duration: var(--dur-fast);
+}
+
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+.dialog::backdrop {
+  background: rgb(5 9 15 / 0.62);
+  transition:
+    background-color var(--dur) var(--ease-out),
+    overlay var(--dur) allow-discrete,
+    display var(--dur) allow-discrete;
+}
+
+.dialog:not([open])::backdrop {
+  background: rgb(5 9 15 / 0);
+}
+
+@starting-style {
+  .dialog[open]::backdrop {
+    background: rgb(5 9 15 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog,
+  .dialog:not([open]) {
+    transform: none;
+  }
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5) 0;
+}
+
+.body {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-5) var(--sp-5);
+  color: var(--muted);
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--line);
+}

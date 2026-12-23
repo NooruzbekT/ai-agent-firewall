@@ -1,0 +1,13 @@
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.content {
+  min-width: 0;
+}
+
+.main {
+  view-transition-name: main;
+}

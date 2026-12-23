@@ -1,0 +1,109 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: var(--fs-s);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.small {
+  height: 26px;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.large {
+  height: 38px;
+  padding: 0 var(--sp-4);
+  font-size: var(--fs);
+}
+
+.primary {
+  background: var(--text);
+  color: #0d141e;
+}
+
+.primary:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+.secondary {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.secondary:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: #46597a;
+}
+
+.ghost {
+  background: transparent;
+  color: var(--muted);
+}
+
+.ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.allow {
+  background: color-mix(in oklab, var(--allow) 16%, transparent);
+  border-color: color-mix(in oklab, var(--allow) 45%, transparent);
+  color: #bff5d3;
+}
+
+.allow:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--allow) 26%, transparent);
+}
+
+.deny {
+  background: transparent;
+  border-color: color-mix(in oklab, var(--deny) 45%, transparent);
+  color: #fdb4b4;
+}
+
+.deny:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--deny) 14%, transparent);
+}
+
+.rollback {
+  background: transparent;
+  border-color: color-mix(in oklab, var(--rollback) 50%, transparent);
+  color: #b9d3fd;
+}
+
+.rollback:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--rollback) 14%, transparent);
+}
+
+.icon {
+  width: 32px;
+  padding: 0;
+}
+
+.small.icon {
+  width: 26px;
+}

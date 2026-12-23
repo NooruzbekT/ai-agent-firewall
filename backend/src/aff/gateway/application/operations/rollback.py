@@ -296,7 +296,9 @@ class RollbackOperation:
             raise ConnectorUnavailableError(details=error_details)
         if result.error == STATE_CHANGED:
             raise StateChangedError(details=error_details)
-        raise UpstreamError(f"Compensation failed: {result.error}", error_details)
+        raise UpstreamError(
+            f"Compensation failed: {result.error}", {**error_details, "error": result.error}
+        )
 
     async def _write(
         self,

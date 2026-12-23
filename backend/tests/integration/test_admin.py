@@ -425,3 +425,24 @@ async def test_approval_stats_count_human_decisions_of_last_day(gateway: Gateway
     assert await decided() == 1
     gateway.clock.advance(1)
     assert await decided() == 0
+
+
+async def test_openapi_names_enums_for_the_dashboard(gateway: Gateway) -> None:
+    schemas = (await gateway.client.get("/openapi.json")).json()["components"]["schemas"]
+
+    for name in (
+        "AuditEventType",
+        "Effect",
+        "Simulation",
+        "Reversibility",
+        "RiskLevel",
+        "Operator",
+        "ChaosMode",
+        "IntentStatus",
+        "OperationStatus",
+        "CompensationView",
+    ):
+        assert name in schemas, name
+    assert schemas["AuditEventView"]["properties"]["event"] == {
+        "$ref": "#/components/schemas/AuditEventType"
+    }

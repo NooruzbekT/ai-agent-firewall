@@ -1,0 +1,32 @@
+.id {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.untrusted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #fcd34d;
+}
+
+.notes {
+  max-width: 420px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.deleted td {
+  color: var(--faint);
+}
+
+.deleted td:nth-child(2) > div:first-child {
+  text-decoration: line-through;
+}

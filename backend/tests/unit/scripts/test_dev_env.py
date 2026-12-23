@@ -65,7 +65,13 @@ def test_default_ports() -> None:
 
     stand = dev.ports({}, {})
 
-    assert (stand.bank, stand.crm, stand.gateway, stand.agent) == (9001, 9002, 8000, 8100)
+    assert (stand.bank, stand.crm, stand.gateway, stand.agent, stand.web) == (
+        9001,
+        9002,
+        8000,
+        8100,
+        5173,
+    )
     assert dev.agent_env(DOTENV, {}, stand)["BYPASS_TARGETS"] == dev.DEFAULT_BYPASS_TARGETS
 
 
@@ -103,11 +109,56 @@ def test_shell_port_wins_over_dotenv_and_dotenv_bypass_targets_are_kept() -> Non
         ({"DEV_AGENT_PORT": "70000"}, "DEV_AGENT_PORT must be a port number"),
         ({"DEV_CRM_MOCK_PORT": "port"}, "DEV_CRM_MOCK_PORT must be a port number"),
         ({"DEV_GATEWAY_PORT": "8100"}, "must differ"),
+        ({"DEV_WEB_PORT": "8000"}, "must differ"),
+        ({"DEV_WEB_PORT": "1"}, "DEV_WEB_PORT must be a port number"),
     ],
 )
 def test_bad_ports_are_rejected(changes: dict[str, str], expected: str) -> None:
     with pytest.raises(ValueError, match=expected):
         _dev().ports(changes, {})
+
+
+def test_web_gets_stand_ports_over_dotenv_and_shell() -> None:
+    dev = _dev()
+    stand = dev.ports({"DEV_GATEWAY_PORT": "8010"}, {"DEV_WEB_PORT": "5180"})
+
+    env = dev.web_env({}, {"PATH": "/bin", "DEV_AGENT_PORT": "1"}, stand)
+
+    assert env["PATH"] == "/bin"
+    assert (env["DEV_GATEWAY_PORT"], env["DEV_AGENT_PORT"], env["DEV_WEB_PORT"]) == (
+        "8010",
+        "8100",
+        "5180",
+    )
+
+
+@pytest.mark.parametrize(
+    ("dotenv", "expected"),
+    [({"AGENT_OPERATOR_KEY": "from-dotenv"}, "from-dotenv"), ({}, None)],
+    ids=["dotenv-wins", "shell-dropped"],
+)
+def test_web_gets_operator_key_the_agent_sees(dotenv: dict[str, str], expected: str | None) -> None:
+    dev = _dev()
+    shell = {"AGENT_OPERATOR_KEY": "from-shell", "ADMIN_API_KEY": "admin-from-shell"}
+
+    env = dev.web_env(dotenv, shell, dev.Ports())
+
+    assert env.get("AGENT_OPERATOR_KEY") == expected
+    assert env.get("AGENT_OPERATOR_KEY") == dev.agent_env(dotenv, shell).get("AGENT_OPERATOR_KEY")
+    assert env["ADMIN_API_KEY"] == "admin-from-shell"
+
+
+def test_web_is_skipped_without_node_or_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dev = _dev()
+    vite = tmp_path / "vite.js"
+    monkeypatch.setattr(dev, "VITE", vite)
+
+    assert dev.web_command("node") is None
+    vite.write_text("")
+    assert dev.web_command(None) is None
+    assert dev.web_command("node") == ["node", str(vite), "--strictPort"]
 
 
 def test_shell_only_secrets_do_not_reach_agent() -> None:

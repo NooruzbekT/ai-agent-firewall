@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, JsonValue
 
 from aff.gateway.application.dto import ActionInfo
+from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.shared.api import ApiModel
 
@@ -15,8 +16,8 @@ class ActionView(ApiModel):
     connector: str
     description: str
     params_schema: dict[str, JsonValue] = Field(alias="schema")
-    simulation: Literal["native", "snapshot", "none"]
-    reversibility: Literal["compensatable", "irreversible"]
+    simulation: Simulation
+    reversibility: Reversibility
 
     @classmethod
     def of(cls, info: ActionInfo) -> ActionView:

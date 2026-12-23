@@ -1,0 +1,16 @@
+.result {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.target {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}

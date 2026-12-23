@@ -1,0 +1,118 @@
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.label {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.control {
+  width: 100%;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.control:hover {
+  border-color: #46597a;
+}
+
+.control:focus-visible {
+  border-color: #9fb4d4;
+  box-shadow: none;
+  outline: none;
+}
+
+textarea.control {
+  resize: vertical;
+  min-height: 84px;
+  line-height: 1.5;
+}
+
+select.control {
+  height: 32px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+
+.check input {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--bg);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.check input::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid #0d141e;
+  border-bottom: 2px solid #0d141e;
+  transform: translateY(-1px) rotate(-45deg) scale(0);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.check input:checked {
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.check input:checked::after {
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+}
+
+.checkText {
+  display: grid;
+  gap: 2px;
+}
+
+.checkHint {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.chip:hover {
+  color: var(--text);
+}
+
+.chip[aria-pressed="true"] {
+  background: var(--raised);
+  border-color: #6b7f9e;
+  color: var(--text);
+}

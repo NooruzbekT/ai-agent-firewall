@@ -1,0 +1,22 @@
+.form {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.warning {
+  color: #fde7b5;
+  font-size: var(--fs-s);
+}

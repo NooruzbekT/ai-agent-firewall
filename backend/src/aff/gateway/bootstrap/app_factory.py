@@ -13,6 +13,7 @@ from aff.gateway.presentation.http.middleware import BodyLimitMiddleware, Reques
 from aff.gateway.presentation.http.routers import admin, agent_v1, health
 
 MAX_BODY_BYTES = 256 * 1024
+TITLE = "AI Agent Firewall"
 
 
 def create_app(
@@ -36,12 +37,17 @@ def create_app(
         finally:
             await container.aclose()
 
-    app = FastAPI(title="AI Agent Firewall", lifespan=lifespan)
+    app = FastAPI(title=TITLE, lifespan=lifespan)
     app.state.container = container
     install_error_handlers(app)
     app.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)
     app.add_middleware(RequestIdMiddleware)
+    mount_routes(app)
+    return app
+
+
+def mount_routes(app: FastAPI) -> None:
+    """Общая точка для приложения и выгрузки OpenAPI (scripts/openapi.py)."""
     app.include_router(health.router)
     app.include_router(agent_v1.router)
     app.include_router(admin.router)
-    return app

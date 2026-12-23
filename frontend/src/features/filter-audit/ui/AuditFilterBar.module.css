@@ -1,0 +1,32 @@
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inputs {
+  display: flex;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+
+.input {
+  width: 200px;
+  height: 30px;
+  font-size: var(--fs-s);
+}
+
+.events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}

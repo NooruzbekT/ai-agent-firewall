@@ -127,7 +127,12 @@ async def test_compensation_failure_reported_and_retryable(gateway: Gateway) -> 
 
     assert failed.status_code == 502
     assert error_code(failed) == "upstream_error"
-    assert failed.json()["error"]["details"]["operation_id"] == operation["id"]
+    details = failed.json()["error"]["details"]
+    assert details["operation_id"] == operation["id"]
+    stored = await gateway.operator.get(f"/admin/intents/{operation['intent_id']}")
+    compensation = stored.json()["operation"]["compensation"]
+    assert details["error"] == compensation["error"]
+    assert compensation["succeeded"] is False
     assert gateway.notifier.alerts == ["Откат не выполнен"]
     assert "rollback_failed" in await gateway.events(operation["intent_id"])
     assert await balances(gateway) != initial

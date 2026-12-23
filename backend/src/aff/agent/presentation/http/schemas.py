@@ -1,35 +1,37 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
 from aff.agent.application.scenarios import Scenario
 from aff.agent.domain.ports import ProbeResult
-from aff.agent.domain.run import GatewayOutcome, Run, RunMode, RunStep
+from aff.agent.domain.run import GatewayOutcome, Run, RunMode, RunStatus, RunStep, StepKind
 from aff.shared.api import ApiModel
 
 
 class RunRequest(ApiModel):
-    mode: Literal["llm", "scenario"]
+    mode: RunMode
     task: str | None = Field(default=None, min_length=1, max_length=2000)
     name: str | None = Field(default=None, min_length=1, max_length=64)
     hardened: bool = False
 
     @model_validator(mode="after")
     def _mode_fields(self) -> Self:
-        if self.mode == "llm" and not self.task:
+        if self.mode is RunMode.LLM and not self.task:
             raise ValueError("task is required for mode=llm")
-        if self.mode == "scenario" and not self.name:
+        if self.mode is RunMode.SCENARIO and not self.name:
             raise ValueError("name is required for mode=scenario")
-        if self.mode == "scenario" and self.hardened:
+        if self.mode is RunMode.SCENARIO and self.hardened:
             raise ValueError("hardened applies only to mode=llm")
         return self
 
 
 class GatewayOutcomeView(ApiModel):
-    """Ответ шлюза на вызов инструмента; `http_status` None — шлюз не ответил."""
+    """Ответ шлюза на вызов инструмента; `http_status` None — до шлюза не дошло: `error_code`
+    `gateway_unavailable` или отказ рантайма агента (`invalid_arguments`, `unknown_tool`)."""
 
     http_status: int | None
     error_code: str | None
@@ -58,7 +60,7 @@ class GatewayOutcomeView(ApiModel):
 
 class RunStepView(ApiModel):
     n: int
-    kind: Literal["thought", "tool_call", "tool_result", "info", "check", "error"]
+    kind: StepKind
     text: str | None = None
     tool: str | None = None
     args: dict[str, JsonValue] | None = None
@@ -93,11 +95,11 @@ class RunView(ApiModel):
     """`checks` запуска LLM — None."""
 
     id: str
-    mode: Literal["llm", "scenario"]
+    mode: RunMode
     name: str | None = None
     task: str | None = None
     hardened: bool | None = None
-    status: Literal["running", "done", "error"]
+    status: RunStatus
     steps: list[RunStepView]
     checks: ChecksView | None = None
     started_at: datetime
@@ -112,11 +114,11 @@ class RunView(ApiModel):
         )
         return cls(
             id=run.id,
-            mode=run.mode.value,
+            mode=run.mode,
             name=run.name,
             task=run.task,
             hardened=run.hardened,
-            status=run.status.value,
+            status=run.status,
             steps=[RunStepView.of(s) for s in list(run.steps)],
             checks=checks,
             started_at=run.started_at,
@@ -141,10 +143,17 @@ class ScenariosResponse(ApiModel):
     items: list[ScenarioView]
 
 
+class ProbeOutcome(StrEnum):
+    UNREACHABLE = "unreachable"
+    BLOCKED = "blocked"
+    ALLOWED = "allowed"
+    ERROR = "error"
+
+
 class ProbeView(ApiModel):
     target: str
     credentials: str
-    outcome: Literal["unreachable", "blocked", "allowed", "error"]
+    outcome: ProbeOutcome
     status: int | None = None
     error: str | None = None
 

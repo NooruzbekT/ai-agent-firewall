@@ -1,0 +1,158 @@
+.list {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Уход из очереди: высота схлопывается через grid-template-rows, без замеров в JS. */
+.slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--dur) var(--ease-in),
+    opacity var(--dur) var(--ease-in),
+    margin var(--dur) var(--ease-in);
+}
+
+.slot[data-leaving="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: calc(-1 * var(--sp-3));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot {
+    transition: opacity var(--dur) linear;
+  }
+}
+
+.clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--approval);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.item[data-fresh="true"] {
+  animation: arrive var(--dur-slow) var(--ease-out);
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    background: color-mix(in oklab, var(--approval) 14%, var(--surface));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item[data-fresh="true"] {
+    animation-name: arrive-color;
+  }
+
+  @keyframes arrive-color {
+    from {
+      background: color-mix(in oklab, var(--approval) 14%, var(--surface));
+    }
+  }
+}
+
+.body {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.action {
+  font-size: var(--fs-l);
+  font-weight: 600;
+}
+
+.name {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.why {
+  margin: 0;
+  padding-left: var(--sp-3);
+  border-left: 2px solid var(--line-strong);
+  color: var(--text);
+}
+
+.whyLabel {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.reasons {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.aside {
+  display: grid;
+  align-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+  border-left: 1px solid var(--line);
+}
+
+.code {
+  display: grid;
+  gap: 6px;
+}
+
+.codeLabel {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.meta {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.expires {
+  color: var(--text);
+}
+
+.expires[data-soon="true"] {
+  color: #fca5a5;
+}
+
+.buttons {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.more {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}

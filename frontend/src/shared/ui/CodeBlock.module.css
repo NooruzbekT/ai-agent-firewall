@@ -1,0 +1,38 @@
+.block {
+  position: relative;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: var(--max-height, 420px);
+}
+
+.copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.key {
+  color: #9fb4d4;
+}
+
+.string {
+  color: #c9d6e8;
+}
+
+.number,
+.literal {
+  color: #e7c98c;
+}
+
+.punct {
+  color: var(--faint);
+}

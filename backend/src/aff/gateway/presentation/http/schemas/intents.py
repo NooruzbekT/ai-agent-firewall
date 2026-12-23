@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AfterValidator, ConfigDict, Field, JsonValue
 
@@ -10,7 +10,14 @@ from aff.gateway.application.dto import IntentResult
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
 from aff.gateway.domain.services.redaction import redact_object, visible_diff
-from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
+from aff.gateway.domain.value_objects.decision import Effect
+from aff.gateway.domain.value_objects.enums import (
+    IntentStatus,
+    OperationStatus,
+    Reversibility,
+    Simulation,
+)
+from aff.gateway.domain.value_objects.risk import RiskLevel
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.shared.api import ApiModel
 from aff.shared.crypto import canonical_json
@@ -61,7 +68,7 @@ class ExecuteRequest(ApiModel):
 
 
 class DecisionView(ApiModel):
-    effect: Literal["allow", "require_approval", "deny"]
+    effect: Effect
     matched_rules: list[str]
     reasons: list[str]
 
@@ -79,8 +86,8 @@ class EffectsView(ApiModel):
 
 
 class PreviewView(ApiModel):
-    simulation: Literal["native", "snapshot", "none"]
-    reversibility: Literal["compensatable", "irreversible"]
+    simulation: Simulation
+    reversibility: Reversibility
     would_succeed: bool
     effects: EffectsView
     error: str | None = None
@@ -88,7 +95,7 @@ class PreviewView(ApiModel):
 
 class RiskView(ApiModel):
     score: Annotated[int, Field(ge=0, le=100)] | None = None
-    level: Literal["low", "medium", "high", "critical"]
+    level: RiskLevel
     factors: list[str]
 
 
@@ -193,6 +200,15 @@ class PreviewResponse(ApiModel):
 SNAPSHOTS = frozenset({"before", "after"})
 
 
+class CompensationView(ApiModel):
+    """Снимки — данные цели (у агента — по `agent_fields`); `error` — код шлюза."""
+
+    succeeded: bool
+    before: dict[str, JsonValue] = Field(default_factory=dict)
+    after: dict[str, JsonValue] = Field(default_factory=dict)
+    error: str | None = None
+
+
 class OperationView(ApiModel):
     id: str
     intent_id: str
@@ -200,7 +216,7 @@ class OperationView(ApiModel):
     params: dict[str, JsonValue]
     status: OperationStatus
     result: dict[str, JsonValue] | None = None
-    compensation: dict[str, JsonValue] | None = None
+    compensation: CompensationView | None = None
     executed_at: datetime | None = None
     rolled_back_at: datetime | None = None
 

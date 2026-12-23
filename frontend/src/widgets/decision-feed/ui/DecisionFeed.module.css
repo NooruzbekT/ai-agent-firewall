@@ -1,0 +1,91 @@
+.list {
+  max-height: max(420px, calc(100vh - 260px));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 64px 200px minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: var(--sp-4);
+  padding: 14px var(--sp-4);
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color var(--dur-slow) var(--ease-out);
+}
+
+.list li:last-child .row {
+  border-bottom: none;
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row[data-fresh="true"] {
+  background: color-mix(in oklab, var(--rollback) 7%, transparent);
+  box-shadow: inset 2px 0 0 var(--rollback);
+  animation: enter var(--dur) var(--ease-out);
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row[data-fresh="true"] {
+    animation: none;
+  }
+}
+
+.time {
+  padding-top: 3px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.main {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-3);
+  min-width: 0;
+}
+
+.action {
+  font-weight: 500;
+}
+
+.who {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+
+.reason {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.side {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  padding-top: 2px;
+}

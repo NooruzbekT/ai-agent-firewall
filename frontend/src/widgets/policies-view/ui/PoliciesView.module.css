@@ -1,0 +1,47 @@
+.layout {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.default {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--muted);
+}
+
+.warnings {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) 32px;
+  border-radius: var(--radius);
+  background: color-mix(in oklab, var(--approval) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--approval) 40%, transparent);
+  color: #fde7b5;
+  font-size: var(--fs-s);
+}
+
+.id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.conditions {
+  display: grid;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.muted {
+  color: var(--muted);
+}

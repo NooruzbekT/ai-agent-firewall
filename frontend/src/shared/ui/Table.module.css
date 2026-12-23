@@ -1,0 +1,51 @@
+.wrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-s);
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 10px var(--sp-4);
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+  vertical-align: middle;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr {
+  transition: background-color var(--dur-slow) var(--ease-out);
+}
+
+.table tbody tr:hover {
+  background: var(--hover);
+}
+
+.table tbody tr[data-fresh="true"] {
+  background: color-mix(in oklab, var(--rollback) 9%, transparent);
+}
+
+.table tbody tr[data-fresh="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--rollback);
+}
+
+.num {
+  text-align: right;
+}

@@ -1,0 +1,12 @@
+.empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-1);
+  padding: var(--sp-5) var(--sp-4);
+  color: var(--muted);
+}
+
+.title {
+  color: var(--text);
+  font-weight: 500;
+}
