@@ -169,7 +169,8 @@ async def test_signed_token_with_unknown_jti_is_rejected(gateway: Gateway) -> No
         intent = await uow.intents.get(intent_id)
     assert intent is not None
     now = int(time.time())
-    forged = HmacTokenSigner("test-token-secret").sign(
+    secret = gateway.container.settings.token_secret.get_secret_value()
+    forged = HmacTokenSigner(secret).sign(
         TokenClaims(
             jti="tok_forged",
             intent_id=intent_id,

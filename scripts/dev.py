@@ -1,20 +1,23 @@
 """Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000, agent :8100,
 дашборд (Vite) :5173 — если в frontend/ установлены зависимости.
 
-Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset]`.
+Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset|check]`.
 Конфигурация — из `.env` в корне репозитория; порты — `DEV_*_PORT` (оболочка, затем `.env`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 from dotenv import dotenv_values
 
@@ -26,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 ENV_FILE = ROOT / ".env"
 FRONTEND = ROOT / "frontend"
+EGRESS = Path(__file__).with_name("egress_proxy.py")
 VITE = FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"
 DATA = BACKEND / "data"
 GRACE_SECONDS = 10
@@ -143,6 +147,13 @@ def _start(
 
 
 TAINT_TTL_DEFAULT = float(GatewaySettings.model_fields["taint_ttl_seconds"].default)
+# nginx в Compose вписывает эти ключи в свой конфиг: кавычка, `$` или пробел его сломали бы.
+NGINX_KEYS = ("ADMIN_API_KEY", "AGENT_OPERATOR_KEY")
+NGINX_KEY = re.compile(r"[A-Za-z0-9._~+/=-]+")
+# Пароль дашборда в Compose (Basic auth в nginx); вне демо значение из .env.example не пройдёт.
+MIN_OPERATOR_PASSWORD = 16
+# Как pydantic читает bool: DEMO_MODE здесь тот же, что у шлюза.
+TRUE_VALUES = {"1", "on", "t", "true", "y", "yes"}
 
 
 def agent_problem(
@@ -296,6 +307,46 @@ def run() -> int:
     return 1
 
 
+def _egress_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("egress_proxy", EGRESS)
+    if spec is None or spec.loader is None:
+        raise ImportError(EGRESS)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def container_problem(env: dict[str, str]) -> str | None:
+    """Правила `run` плюс то, что нужно nginx и egress в Compose; None — можно стартовать."""
+    problem = agent_problem(dict(env))
+    if problem is not None:
+        return problem
+    for name in NGINX_KEYS:
+        if not NGINX_KEY.fullmatch(env.get(name, "")):
+            return f"{name} may contain only letters, digits and ._~+/=-"
+    demo = env.get("DEMO_MODE", "").strip().lower() in TRUE_VALUES
+    if len(env.get("OPERATOR_PASSWORD", "")) < (1 if demo else MIN_OPERATOR_PASSWORD):
+        return (
+            f"set OPERATOR_PASSWORD in .env ({MIN_OPERATOR_PASSWORD}+ characters outside DEMO_MODE)"
+        )
+    try:
+        _egress_module().Policy.from_llm_url(env.get("LLM_BASE_URL", ""))
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def check() -> int:
+    """Сервис config-check в Compose: окружение контейнера — те же значения, что у сервисов."""
+    problem = container_problem(dict(os.environ))
+    if problem is not None:
+        print(f"config-check: {problem}", file=sys.stderr)
+        return 1
+    print("config-check: ok")
+    return 0
+
+
 def reset() -> int:
     """Удаляет локальные файлы SQLite: история шлюза и состояние моков начинаются с нуля."""
     if not DATA.exists():
@@ -312,7 +363,7 @@ def reset() -> int:
 
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "run"
-    actions = {"run": run, "reset": reset}
+    actions = {"run": run, "reset": reset, "check": check}
     if command not in actions:
         print(f"usage: dev.py [{'|'.join(actions)}]", file=sys.stderr)
         sys.exit(2)

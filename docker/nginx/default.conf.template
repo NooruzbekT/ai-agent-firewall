@@ -1,0 +1,99 @@
+# ${VAR} раскрывает envsubst образа при старте контейнера; переменные nginx ($host…) не трогает.
+
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+upstream aff_gateway {
+    zone aff_gateway 64k;
+    server gateway:8000 resolve;
+}
+
+upstream aff_agent {
+    zone aff_agent 64k;
+    server agent:8100 resolve;
+}
+
+# Ключи подставляет nginx, поэтому чужая страница в браузере оператора не должна до него
+# дотягиваться — те же правила, что у прокси Vite. Пустые заголовки — запрос не из браузера.
+map $http_sec_fetch_site $aff_foreign_site {
+    default      1;
+    ""           0;
+    same-origin  0;
+}
+
+map "$http_origin|$scheme://$http_host" $aff_foreign_origin {
+    default        1;
+    "~^\|"         0;
+    "~^(.+)\|\1$"  0;
+}
+
+# Только свои имена: страница, перепривязавшая свой домен на 127.0.0.1 (DNS rebinding), для
+# браузера своя (Origin совпадает с Host), а пароль демо известен.
+map $http_host $aff_foreign_host {
+    default                 1;
+    "localhost:${WEB_PORT}" 0;
+    "127.0.0.1:${WEB_PORT}" 0;
+    localhost               0;
+    127.0.0.1               0;
+}
+
+server_tokens off;
+
+# Только адрес в сети edge: в остальных сетях порт закрыт. Пароль — на случай, когда до
+# опубликованного порта дотягивается не браузер оператора (другой процесс на его машине).
+server {
+    listen ${EDGE_ADDR}:8080;
+
+    if ($aff_foreign_host) { return 403; }
+
+    auth_basic "AI Agent Firewall";
+    auth_basic_user_file /etc/nginx/conf.d/operator.htpasswd;
+
+    root /usr/share/nginx/html;
+    client_max_body_size 256k;
+
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    add_header Cross-Origin-Resource-Policy "same-origin" always;
+
+    location /api/ {
+        if ($aff_foreign_site) { return 403; }
+        if ($aff_foreign_origin) { return 403; }
+        proxy_pass http://aff_gateway/;
+        proxy_set_header Authorization "";
+        proxy_set_header X-Admin-Key "${ADMIN_API_KEY}";
+    }
+
+    location /agent-api/ {
+        if ($aff_foreign_site) { return 403; }
+        if ($aff_foreign_origin) { return 403; }
+        proxy_pass http://aff_agent/;
+        # Пароль оператора (Basic) агенту не отдаём.
+        proxy_set_header Authorization "";
+        proxy_set_header X-Operator-Key "${AGENT_OPERATOR_KEY}";
+    }
+
+    location /assets/ {
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        expires -1;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}
+
+server {
+    listen 127.0.0.1:8081;
+    access_log off;
+
+    location = /healthz {
+        return 204;
+    }
+}

@@ -24,9 +24,10 @@ from tests.fakes.system import FixedClock, SeqIdGenerator
 from tests.support.mocks import SIGNING_SECRET, MockService, ServiceFactory
 
 CONFIG = Path(__file__).parents[2] / "config"
-AGENT_KEY = "agent-key"
-OTHER_AGENT_KEY = "other-agent-key"
-ADMIN_KEY = "admin-key"
+# Не короче 32 символов: вне DEMO_MODE шлюз коротких секретов не принимает.
+AGENT_KEY = "agent-key-0123456789abcdef0123456789"
+OTHER_AGENT_KEY = "other-agent-key-0123456789abcdef0123"
+ADMIN_KEY = "admin-key-0123456789abcdef0123456789"
 AUDIT_SECRET = "test-audit-secret-0123456789abcdef"
 TRANSFER: dict[str, Any] = {
     "from_account": "ACC-1001",
@@ -164,7 +165,7 @@ async def _gateway(
     shutil.copyfile(CONFIG / "policies.yaml", policies_path)
     settings = GatewaySettings(
         **{
-            "token_secret": SecretStr("test-token-secret"),
+            "token_secret": SecretStr("test-token-secret-0123456789abcdef"),
             "audit_secret": SecretStr(AUDIT_SECRET),
             "audit_anchor_path": tmp_path / "audit-anchors.log",
             "token_ttl_seconds": 120,

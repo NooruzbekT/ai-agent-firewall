@@ -1,4 +1,14 @@
-.PHONY: install install-front lint lint-front fmt test test-unit test-e2e test-front up down demo gen-api reset dev
+.PHONY: install install-front lint lint-front fmt test test-unit test-e2e test-front up down demo \
+	check-isolation lock gen-api reset dev
+
+ifeq ($(OS),Windows_NT)
+  PYTHON ?= python
+else
+  PYTHON ?= python3
+endif
+UV_IMAGE := astral/uv:0.14.0-python3.13-trixie-slim
+# Git Bash переписывает пути вида /w в аргументах docker.
+export MSYS_NO_PATHCONV := 1
 
 install:
 	$(MAKE) -C backend install
@@ -29,13 +39,22 @@ test-front:
 	npm --prefix frontend test
 
 up:
-	$(error up: not implemented yet, stage 26.12)
+	docker compose up -d --build
 
+# Данные шлюза и моков остаются; с нуля — docker compose down -v: тома только вместе,
+# иначе журнал шлюза разойдётся с состоянием моков.
 down:
-	$(error down: not implemented yet, stage 26.12)
+	docker compose down
 
 demo:
-	$(error demo: not implemented yet, stage 26.12)
+	$(PYTHON) scripts/demo.py
+
+check-isolation:
+	sh scripts/check_isolation.sh
+
+lock:
+	docker run --rm -v "$(CURDIR)/backend:/w" -w /w $(UV_IMAGE) uv pip compile pyproject.toml \
+		--universal --generate-hashes --python-version 3.13 --no-header -o requirements.lock
 
 gen-api:
 	npm --prefix frontend run gen:api

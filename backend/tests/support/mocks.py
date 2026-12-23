@@ -16,7 +16,7 @@ from aff.mocks.common.settings import MockSettings
 from aff.mocks.crm import app as crm_module
 
 API_KEYS = {"bank": "bank-test-key", "crm": "crm-test-key"}
-SIGNING_SECRET = "test-signing-secret"
+SIGNING_SECRET = "test-signing-secret-0123456789abcdef"
 MODULES: dict[str, ModuleType] = {"bank": bank_module, "crm": crm_module}
 
 

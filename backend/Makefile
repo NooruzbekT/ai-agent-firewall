@@ -13,7 +13,7 @@ PY := $(VENV_BIN)/python
 venv:
 	$(PYTHON) -m venv .venv
 
-install:
+install: venv
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e .[dev]
 

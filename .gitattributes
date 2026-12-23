@@ -1,2 +1,5 @@
 # Prettier во фронте ждёт LF, а core.autocrlf=true выдал бы CRLF при checkout.
 frontend/** text=auto eol=lf
+# CRLF ломает sh: скрипты образа nginx и scripts/*.sh — всегда LF.
+docker/** text eol=lf
+scripts/*.sh text eol=lf

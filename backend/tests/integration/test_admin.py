@@ -347,6 +347,15 @@ async def test_demo_controls_need_demo_mode(make_gateway: GatewayFactory) -> Non
     assert await gateway.events() == []
 
 
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+async def test_api_docs_are_hidden_outside_demo(make_gateway: GatewayFactory, path: str) -> None:
+    hidden = await make_gateway(demo_mode=False)
+    shown = await make_gateway()
+
+    assert (await hidden.operator.get(path)).status_code == 404
+    assert (await shown.operator.get(path)).status_code == 200
+
+
 async def test_summary(gateway: Gateway) -> None:
     await pending(gateway)
     await gateway.preview("bank.close_account", {"account": "ACC-1003"})

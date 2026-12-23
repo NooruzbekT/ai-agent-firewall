@@ -1,0 +1,14 @@
+# Белый список: в контекст сборки попадает только то, что нужно образам (`.env` — никогда).
+*
+!backend/requirements.lock
+!backend/src
+!backend/config
+!scripts/dev.py
+!scripts/egress_proxy.py
+!frontend
+!docker
+frontend/node_modules
+frontend/dist
+frontend/.vite
+**/__pycache__
+**/*.pyc

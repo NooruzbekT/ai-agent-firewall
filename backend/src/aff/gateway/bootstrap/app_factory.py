@@ -37,7 +37,14 @@ def create_app(
         finally:
             await container.aclose()
 
-    app = FastAPI(title=TITLE, lifespan=lifespan)
+    docs = container.settings.demo_mode
+    app = FastAPI(
+        title=TITLE,
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
+    )
     app.state.container = container
     install_error_handlers(app)
     app.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)

@@ -51,6 +51,8 @@ def parse_chat_ids(raw: str) -> frozenset[int]:
 
 # Ключ журнала живёт дольше токенов: подбор слабого ключа даёт право переписать историю.
 MIN_AUDIT_SECRET = 32
+# Вне демо: значения из .env.example короче, поэтому не пройдут.
+MIN_SECRET = 32
 
 
 class GatewaySettings(BaseSettings):
@@ -144,6 +146,26 @@ class GatewaySettings(BaseSettings):
             raise ValueError(
                 f"RECONCILE_STUCK_AFTER_SECONDS must exceed {minimum:g} "
                 f"({LONGEST_CALL_CHAIN} x CONNECTOR_TIMEOUT_SECONDS plus write retry pauses)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _strong_secrets_outside_demo(self) -> GatewaySettings:
+        if self.demo_mode:
+            return self
+        secrets = {
+            "TOKEN_SECRET": self.token_secret.get_secret_value(),
+            "ADMIN_API_KEY": self.admin_api_key.get_secret_value(),
+        }
+        if signing := self.gateway_signing_secret.get_secret_value():
+            secrets["GATEWAY_SIGNING_SECRET"] = signing
+        weak = [name for name, value in secrets.items() if len(value) < MIN_SECRET]
+        if any(len(key) < MIN_SECRET for key in self.agent_keys()):
+            weak.append("AGENT_API_KEYS")
+        if weak:
+            raise ValueError(
+                f"DEMO_MODE=false needs secrets of at least {MIN_SECRET} characters: "
+                + ", ".join(weak)
             )
         return self
 

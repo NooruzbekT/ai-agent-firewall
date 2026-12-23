@@ -1,0 +1,194 @@
+name: aff
+
+# Сети:
+#   vault  — моки и шлюз; internal: агенту туда дороги нет;
+#   agents — агент, шлюз, nginx, egress; internal: у агента нет маршрута ни наружу, ни к хосту
+#            (на Docker Desktop хост отдаёт опубликованный порт по host.docker.internal);
+#   public — шлюз (Telegram) и egress (LLM для агента) — выход в интернет;
+#   edge   — только nginx; через неё (опубликованный порт) приходит браузер.
+# Ключи администратора и оператора подставляет nginx и только на адресе в edge.
+# У internal-сетей мост без IP: иначе с его адреса (шлюз сети) открыты сервисы хоста на 0.0.0.0.
+# Подсеть edge и адрес nginx (x-edge-addr) меняются вместе.
+networks:
+  vault:
+    internal: true
+    driver_opts: {com.docker.network.bridge.inhibit_ipv4: "true"}
+  agents:
+    internal: true
+    driver_opts: {com.docker.network.bridge.inhibit_ipv4: "true"}
+  public: {}
+  edge:
+    ipam:
+      config:
+        - subnet: 10.213.77.0/29
+
+x-edge-addr: &edge-addr 10.213.77.2
+
+volumes:
+  gateway-data: {}
+  bank-data: {}
+  crm-data: {}
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+
+# Переменные агента (AGENT_VARS в dev.py): явный список, ключей систем и администратора нет.
+x-agent-env: &agent-env
+  AGENT_API_KEY: ${AGENT_API_KEY:-}
+  AGENT_OPERATOR_KEY: ${AGENT_OPERATOR_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-}
+  GATEWAY_TIMEOUT_SECONDS: ${GATEWAY_TIMEOUT_SECONDS:-}
+  MAX_STEPS: ${MAX_STEPS:-}
+  APPROVAL_POLL_SECONDS: ${APPROVAL_POLL_SECONDS:-}
+  APPROVAL_WAIT_SECONDS: ${APPROVAL_WAIT_SECONDS:-}
+  RUN_TIMEOUT_SECONDS: ${RUN_TIMEOUT_SECONDS:-}
+  BYPASS_TARGETS: ${BYPASS_TARGETS:-}
+  LOG_LEVEL: ${LOG_LEVEL:-}
+
+# Образ собирает только gateway: параллельные сборки одного тега конфликтуют.
+x-backend: &backend
+  <<: *hardened
+  image: aff-backend:local
+  pull_policy: never
+
+services:
+  bank-mock:
+    <<: *backend
+    command: [uvicorn, aff.mocks.bank.app:app, --host, 0.0.0.0, --port, "9001", --no-proxy-headers, --no-server-header]
+    environment:
+      BANK_API_KEY: ${BANK_API_KEY:?set BANK_API_KEY in .env}
+      MOCK_REQUIRE_GATEWAY_SIGNATURE: ${MOCK_REQUIRE_GATEWAY_SIGNATURE:-true}
+      GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
+    volumes: [bank-data:/app/backend/data]
+    networks: [vault]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9001/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  crm-mock:
+    <<: *backend
+    command: [uvicorn, aff.mocks.crm.app:app, --host, 0.0.0.0, --port, "9002", --no-proxy-headers, --no-server-header]
+    environment:
+      CRM_API_KEY: ${CRM_API_KEY:?set CRM_API_KEY in .env}
+      MOCK_REQUIRE_GATEWAY_SIGNATURE: ${MOCK_REQUIRE_GATEWAY_SIGNATURE:-true}
+      GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
+    volumes: [crm-data:/app/backend/data]
+    networks: [vault]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9002/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # `dev.py check` до старта шлюза и агента. Значения — те же, что получат сервисы: свои
+  # переменные агент и nginx берут подстановкой (оболочка главнее .env), шлюз — из .env.
+  config-check:
+    <<: *backend
+    restart: "no"
+    command: [python, /app/scripts/dev.py, check]
+    env_file: [.env]
+    environment:
+      <<: *agent-env
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
+    network_mode: none
+
+  gateway:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    pull_policy: build
+    command: [uvicorn, aff.gateway.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers, --no-server-header]
+    env_file: [.env]
+    # Адреса целевых систем — всегда имена в vault: .env мог остаться от make dev.
+    # ADMIN_API_KEY — тот же, что подставит nginx.
+    environment:
+      BANK_BASE_URL: http://bank-mock:9001
+      CRM_BASE_URL: http://crm-mock:9002
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
+    # Политики и манифесты с хоста: «Перечитать с диска» видит правку без пересборки.
+    volumes:
+      - gateway-data:/app/backend/data
+      - ./backend/config:/app/backend/config:ro
+    networks: [vault, agents, public]
+    depends_on:
+      config-check: {condition: service_completed_successfully}
+      bank-mock: {condition: service_healthy}
+      crm-mock: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  # Единственный выход агента наружу: туннель только к хосту LLM_BASE_URL, порт 443.
+  egress:
+    <<: *backend
+    command: [python, /app/scripts/egress_proxy.py]
+    environment:
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+    networks: [agents, public]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  agent:
+    <<: *backend
+    command: [uvicorn, aff.agent.main:app, --host, 0.0.0.0, --port, "8100", --no-proxy-headers, --no-server-header]
+    environment:
+      <<: *agent-env
+      GATEWAY_BASE_URL: http://gateway:8000
+      HTTPS_PROXY: http://egress:3128
+      NO_PROXY: gateway
+    networks: [agents]
+    depends_on:
+      config-check: {condition: service_completed_successfully}
+      gateway: {condition: service_healthy}
+      egress: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  web:
+    <<: *hardened
+    image: aff-web:local
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    environment:
+      EDGE_ADDR: *edge-addr
+      WEB_PORT: ${WEB_PORT:-8080}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
+      AGENT_OPERATOR_KEY: ${AGENT_OPERATOR_KEY:?set AGENT_OPERATOR_KEY in .env}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:?set OPERATOR_PASSWORD in .env}
+    tmpfs:
+      - /tmp:uid=101,gid=101
+      - /etc/nginx/conf.d:uid=101,gid=101
+    ports:
+      - 127.0.0.1:${WEB_PORT:-8080}:8080
+    networks:
+      edge:
+        ipv4_address: *edge-addr
+      agents: {}
+    depends_on:
+      gateway: {condition: service_healthy}
+      agent: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8081/healthz]
+      interval: 5s
+      timeout: 5s
+      retries: 12

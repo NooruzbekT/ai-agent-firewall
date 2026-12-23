@@ -43,12 +43,13 @@ function port(value: string | undefined, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Ключи и порты — из корневого .env (оболочка главнее); без префикса VITE_ в бандл не попадают.
   const env = loadEnv(mode, ROOT, "");
   const adminKey = env.ADMIN_API_KEY ?? "";
   const operatorKey = env.AGENT_OPERATOR_KEY ?? "";
-  if (mode !== "test" && (!adminKey || !operatorKey)) {
+  // Сборке для Docker ключи не нужны: их подставляет nginx.
+  if (command === "serve" && mode !== "test" && (!adminKey || !operatorKey)) {
     console.warn("ADMIN_API_KEY or AGENT_OPERATOR_KEY is not set in .env: the API will answer 401");
   }
   const proxy: Record<string, ProxyOptions> = {

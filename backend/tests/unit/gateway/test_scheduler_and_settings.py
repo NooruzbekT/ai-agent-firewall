@@ -59,6 +59,7 @@ class TestScheduler:
 def test_admin_key_must_differ_from_agent_keys() -> None:
     with pytest.raises(ValidationError, match="ADMIN_API_KEY must differ"):
         GatewaySettings(
+            demo_mode=True,
             token_secret=SecretStr("t"),
             audit_secret=SecretStr(AUDIT),
             agent_api_keys=SecretStr("ops:shared,other"),
@@ -69,6 +70,7 @@ def test_admin_key_must_differ_from_agent_keys() -> None:
 def test_stuck_threshold_must_outlive_longest_call_chain() -> None:
     def settings(stuck_after: float) -> GatewaySettings:
         return GatewaySettings(
+            demo_mode=True,
             token_secret=SecretStr("t"),
             agent_api_keys=SecretStr("agent"),
             admin_api_key=SecretStr("admin"),
@@ -93,6 +95,7 @@ class TestTelegramSettings:
             parse_chat_ids(raw)
         with pytest.raises(ValidationError):
             GatewaySettings(
+                demo_mode=True,
                 token_secret=SecretStr("t"),
                 audit_secret=SecretStr(AUDIT),
                 agent_api_keys=SecretStr("k"),
@@ -104,6 +107,7 @@ class TestTelegramSettings:
 def test_settings_errors_do_not_echo_secrets() -> None:
     with pytest.raises(ValidationError) as exc:
         GatewaySettings(
+            demo_mode=True,
             token_secret=SecretStr("t"),
             audit_secret=SecretStr(AUDIT),
             agent_api_keys=SecretStr("a:k1,:LEAKED-AGENT-KEY"),
@@ -127,7 +131,8 @@ def test_audit_secret_must_differ_from_every_other_secret(other: str) -> None:
     }
     with pytest.raises(ValidationError, match="AUDIT_SECRET must differ") as exc:
         GatewaySettings.model_validate(
-            {"audit_secret": SecretStr(secret)} | {k: SecretStr(v) for k, v in values.items()}
+            {"audit_secret": SecretStr(secret), "demo_mode": True}
+            | {k: SecretStr(v) for k, v in values.items()}
         )
     assert secret not in str(exc.value)
 
@@ -136,6 +141,7 @@ def test_audit_secret_must_differ_from_every_other_secret(other: str) -> None:
 def test_weak_audit_secret_is_rejected(weak: str) -> None:
     with pytest.raises(ValidationError, match="audit_secret") as exc:
         GatewaySettings(
+            demo_mode=True,
             token_secret=SecretStr("t"),
             audit_secret=SecretStr(weak),
             agent_api_keys=SecretStr("k"),
@@ -147,9 +153,45 @@ def test_weak_audit_secret_is_rejected(weak: str) -> None:
 def test_anchor_interval_must_be_positive() -> None:
     with pytest.raises(ValidationError, match="audit_anchor_interval_seconds"):
         GatewaySettings(
+            demo_mode=True,
             token_secret=SecretStr("t"),
             audit_secret=SecretStr(AUDIT),
             agent_api_keys=SecretStr("k"),
             admin_api_key=SecretStr("a"),
             audit_anchor_interval_seconds=0,
         )
+
+
+STRONG = {
+    "token_secret": "t" * 32,
+    "admin_api_key": "m" * 32,
+    "agent_api_keys": "demo-agent:" + "k" * 32,
+    "gateway_signing_secret": "g" * 32,
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "name"),
+    [
+        ("token_secret", "TOKEN_SECRET"),
+        ("admin_api_key", "ADMIN_API_KEY"),
+        ("agent_api_keys", "AGENT_API_KEYS"),
+        ("gateway_signing_secret", "GATEWAY_SIGNING_SECRET"),
+    ],
+)
+def test_example_secrets_are_rejected_outside_demo(field: str, name: str) -> None:
+    weak = "change-me-but-not-long-enough"
+    values = STRONG | {field: weak}
+    with pytest.raises(ValidationError, match=f"DEMO_MODE=false needs .*{name}") as exc:
+        GatewaySettings.model_validate(
+            {"audit_secret": SecretStr(AUDIT)} | {k: SecretStr(v) for k, v in values.items()}
+        )
+    assert weak not in str(exc.value)
+
+
+def test_strong_secrets_pass_outside_demo_and_signing_is_optional() -> None:
+    values = STRONG | {"gateway_signing_secret": ""}
+    settings = GatewaySettings.model_validate(
+        {"audit_secret": SecretStr(AUDIT)} | {k: SecretStr(v) for k, v in values.items()}
+    )
+    assert settings.demo_mode is False

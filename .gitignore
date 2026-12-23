@@ -17,7 +17,8 @@ dist/
 *.db-journal
 *.db-wal
 *.db-shm
-data/
+# Только данные стенда: голое `data/` прятало и frontend/src/app/data.
+/backend/data/
 
 # Env
 .env

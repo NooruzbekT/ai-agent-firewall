@@ -237,3 +237,50 @@ def test_agent_skipped_with_bad_keys(changes: dict[str, str], expected: str) -> 
 
     assert problem is not None
     assert expected in problem
+
+
+@pytest.mark.parametrize(
+    ("changes", "code", "stream", "expected"),
+    [
+        ({}, 0, "out", "config-check: ok"),
+        ({"TAINT_TTL_SECONDS": "60"}, 1, "err", "RUN_TIMEOUT_SECONDS must not exceed"),
+        ({"AGENT_OPERATOR_KEY": "admin-key"}, 1, "err", "must differ from ADMIN_API_KEY"),
+        ({"ADMIN_API_KEY": 'admin"key'}, 1, "err", "ADMIN_API_KEY may contain only"),
+        ({"AGENT_OPERATOR_KEY": "op$key"}, 1, "err", "AGENT_OPERATOR_KEY may contain only"),
+        ({"ADMIN_API_KEY": ""}, 1, "err", "ADMIN_API_KEY may contain only"),
+        ({"OPERATOR_PASSWORD": ""}, 1, "err", "set OPERATOR_PASSWORD"),
+        ({"DEMO_MODE": "false"}, 1, "err", "16+ characters outside DEMO_MODE"),
+        ({"DEMO_MODE": "false", "OPERATOR_PASSWORD": "p" * 16}, 0, "out", "config-check: ok"),
+        ({"LLM_BASE_URL": "http://llm.local/v1"}, 1, "err", "must be an https URL"),
+        ({"LLM_BASE_URL": "https://llm.local:8443/v1"}, 1, "err", "port 443 only"),
+    ],
+    ids=[
+        "ok",
+        "run-outlives-taint",
+        "operator-is-admin",
+        "quote",
+        "dollar",
+        "empty-key",
+        "no-password",
+        "short-password-outside-demo",
+        "long-password-outside-demo",
+        "llm-over-http",
+        "llm-on-other-port",
+    ],
+)
+def test_container_check_reads_the_process_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changes: dict[str, str],
+    code: int,
+    stream: str,
+    expected: str,
+) -> None:
+    dev = _dev()
+    container = DOTENV | {"DEMO_MODE": "true", "OPERATOR_PASSWORD": "operator-demo"}
+    for name, value in (container | changes).items():
+        monkeypatch.setenv(name, value)
+
+    assert dev.check() == code
+    out, err = capsys.readouterr()
+    assert expected in (out if stream == "out" else err)
