@@ -36,15 +36,16 @@ def parse_chat_ids(raw: str) -> frozenset[int]:
     """Каждый id — и чат для уведомлений, и пользователь, которому разрешено решать; они
     совпадают только в личных чатах, поэтому id групп (отрицательные) отклоняются."""
     ids: set[int] = set()
-    for item in (part.strip() for part in raw.split(",")):
+    for number, item in enumerate((part.strip() for part in raw.split(",")), start=1):
         if not item:
             continue
         try:
             chat_id = int(item)
         except ValueError:
-            raise ValueError(f"TELEGRAM_ADMIN_CHAT_IDS: {item!r} is not a number") from None
+            # Номер, а не текст записи: сюда могли вставить токен бота.
+            raise ValueError(f"entry #{number} is not a number") from None
         if chat_id <= 0:
-            raise ValueError("TELEGRAM_ADMIN_CHAT_IDS: group chats are not supported")
+            raise ValueError("group chats are not supported")
         ids.add(chat_id)
     return frozenset(ids)
 

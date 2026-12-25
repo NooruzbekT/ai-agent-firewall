@@ -8,7 +8,7 @@ import styles from "./StatusStrip.module.css";
 
 export function StatusStrip() {
   const { data, isError } = useQuery(summaryQueries.summary());
-  if (!data) {
+  if (!data || isError) {
     return (
       <div className={styles.strip} role="status">
         <span className={styles.item}>

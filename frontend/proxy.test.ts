@@ -1,5 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer, request, type Server } from "node:http";
+import {
+  createServer as createHttpServer,
+  request,
+  type IncomingHttpHeaders,
+  type Server,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +12,7 @@ import { createServer, preview, type PreviewServer, type ViteDevServer } from "v
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 type Hit = { url: string; admin: string | undefined; operator: string | undefined };
-type Reply = { status: number; cors: string | undefined };
+type Reply = { status: number; cors: string | undefined; headers: IncomingHttpHeaders };
 
 const CONFIG = join(import.meta.dirname, "vite.config.ts");
 const hits: Hit[] = [];
@@ -26,6 +31,7 @@ function send(port: number, method: string, path: string, headers: Record<string
         resolve({
           status: res.statusCode ?? 0,
           cors: res.headers["access-control-allow-origin"],
+          headers: res.headers,
         }),
       );
     });
@@ -41,6 +47,15 @@ beforeAll(async () => {
       admin: req.headers["x-admin-key"] as string | undefined,
       operator: req.headers["x-operator-key"] as string | undefined,
     });
+    if (req.url === "/redirect") {
+      res.writeHead(307, {
+        Location: "/api/admin/intents/int_1/approve",
+        "Set-Cookie": "a=b",
+        "Clear-Site-Data": '"*"',
+        "Service-Worker-Allowed": "/",
+        "WWW-Authenticate": 'Basic realm="AI Agent Firewall"',
+      });
+    }
     res.end("{}");
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
@@ -127,6 +142,22 @@ describe.each(servers)("прокси %s", (_, start) => {
       await send(port, "POST", path, cross);
     }
     expect(hits).toEqual([]);
+  });
+
+  it("не отдаёт браузеру редирект и состояние origin от агента", async () => {
+    const reply = await send(port, "POST", "/agent-api/redirect", {
+      "sec-fetch-site": "same-origin",
+    });
+    expect(reply.status).toBe(307);
+    for (const name of [
+      "location",
+      "set-cookie",
+      "clear-site-data",
+      "service-worker-allowed",
+      "www-authenticate",
+    ]) {
+      expect(reply.headers).not.toHaveProperty(name);
+    }
   });
 
   it("не отвечает на CORS чужим origin", async () => {

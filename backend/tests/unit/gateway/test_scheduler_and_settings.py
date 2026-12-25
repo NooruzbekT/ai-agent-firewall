@@ -180,7 +180,7 @@ STRONG = {
     ],
 )
 def test_example_secrets_are_rejected_outside_demo(field: str, name: str) -> None:
-    weak = "change-me-but-not-long-enough"
+    weak = "x" * 31
     values = STRONG | {field: weak}
     with pytest.raises(ValidationError, match=f"DEMO_MODE=false needs .*{name}") as exc:
         GatewaySettings.model_validate(
@@ -195,3 +195,11 @@ def test_strong_secrets_pass_outside_demo_and_signing_is_optional() -> None:
         {"audit_secret": SecretStr(AUDIT)} | {k: SecretStr(v) for k, v in values.items()}
     )
     assert settings.demo_mode is False
+
+
+def test_one_weak_agent_key_among_strong_is_rejected() -> None:
+    values = STRONG | {"agent_api_keys": f"strong:{'k' * 32},weak:short"}
+    with pytest.raises(ValidationError, match=r"DEMO_MODE=false needs .*AGENT_API_KEYS"):
+        GatewaySettings.model_validate(
+            {"audit_secret": SecretStr(AUDIT)} | {k: SecretStr(v) for k, v in values.items()}
+        )

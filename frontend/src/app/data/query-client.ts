@@ -3,7 +3,7 @@ import { ApiError } from "@/shared/api";
 import { toast } from "@/shared/ui";
 
 function retryable(failures: number, error: unknown): boolean {
-  // 4xx — ответ сервиса, повтор его не изменит; сеть и 5xx — один повтор.
+  // 4xx — ответ сервиса, повтор его не изменит.
   if (error instanceof ApiError && error.status >= 400 && error.status < 500) return false;
   return failures < 1;
 }
@@ -19,8 +19,9 @@ export function createQueryClient(): QueryClient {
       onError: (error, _vars, _ctx, mutation) => toast.error(error, mutation.meta?.errorTitle),
     }),
     defaultOptions: {
-      queries: { staleTime: 1_000, retry: retryable },
-      mutations: { retry: false },
+      // Дашборд на localhost: без интернета запросы идут, а не ждут сети молча.
+      queries: { staleTime: 1_000, retry: retryable, networkMode: "always" },
+      mutations: { retry: false, networkMode: "always" },
     },
   });
 }

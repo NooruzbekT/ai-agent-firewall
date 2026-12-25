@@ -21,7 +21,7 @@ DEFAULT_BYPASS_TARGETS = (
 class AgentSettings(BaseSettings):
     """Ключей целевых систем здесь нет и быть не должно: агент ходит только в шлюз."""
 
-    # Пустое значение — как отсутствующее: Compose передаёт агенту явный список, `${VAR:-}`.
+    # Незаданную переменную Compose передаёт пустой: `${VAR:-}`.
     model_config = SettingsConfigDict(
         extra="ignore", case_sensitive=False, hide_input_in_errors=True, env_ignore_empty=True
     )

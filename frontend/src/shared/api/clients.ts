@@ -9,7 +9,12 @@ const origin = globalThis.location?.origin ?? "";
 const fetch = (request: Request) => globalThis.fetch(request);
 
 export const gateway = createClient<GatewayPaths>({ baseUrl: `${origin}/api`, fetch });
-export const agent = createClient<AgentPaths>({ baseUrl: `${origin}/agent-api`, fetch });
+export const agent = createClient<AgentPaths>({
+  baseUrl: `${origin}/agent-api`,
+  fetch,
+  // Второй слой к прокси: редирект агента на /api/ ушёл бы с правами оператора.
+  redirect: "error",
+});
 
 export type GatewaySchema = GatewayComponents["schemas"];
 export type AgentSchema = AgentComponents["schemas"];

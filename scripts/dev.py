@@ -1,8 +1,8 @@
 """Локальный стенд без Docker: bank-mock :9001, crm-mock :9002, gateway :8000, agent :8100,
 дашборд (Vite) :5173 — если в frontend/ установлены зависимости.
 
-Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset|check]`.
-Конфигурация — из `.env` в корне репозитория; порты — `DEV_*_PORT` (оболочка, затем `.env`).
+Запуск (из backend/, с его venv): `python ../scripts/dev.py [run|reset]`; `check` — для Compose.
+Конфигурация `run` — из `.env` в корне репозитория; порты — `DEV_*_PORT` (оболочка, затем `.env`).
 """
 
 from __future__ import annotations
@@ -19,11 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+from aiogram.utils.token import TokenValidationError, validate_token
 from dotenv import dotenv_values
+from pydantic import ValidationError
 
-from aff.agent.bootstrap.settings import DEFAULT_BYPASS_TARGETS
+from aff.agent.bootstrap.settings import DEFAULT_BYPASS_TARGETS, AgentSettings
 from aff.agent.domain.limits import DEFAULT_RUN_TIMEOUT_SECONDS
-from aff.gateway.bootstrap.settings import GatewaySettings, parse_agent_keys
+from aff.gateway.bootstrap.settings import MIN_SECRET, GatewaySettings, parse_agent_keys
+from aff.mocks.common.settings import load_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
@@ -147,13 +150,12 @@ def _start(
 
 
 TAINT_TTL_DEFAULT = float(GatewaySettings.model_fields["taint_ttl_seconds"].default)
-# nginx в Compose вписывает эти ключи в свой конфиг: кавычка, `$` или пробел его сломали бы.
-NGINX_KEYS = ("ADMIN_API_KEY", "AGENT_OPERATOR_KEY")
-NGINX_KEY = re.compile(r"[A-Za-z0-9._~+/=-]+")
-# Пароль дашборда в Compose (Basic auth в nginx); вне демо значение из .env.example не пройдёт.
+# Ключи envsubst вписывает в строки "..." конфига nginx: `"`, `$` и `\` его сломали бы. Пароль с
+# кавычками, `#` или `$` Compose и scripts/ прочли бы из `.env` по-разному.
+PLAIN_VARS = ("ADMIN_API_KEY", "AGENT_OPERATOR_KEY", "OPERATOR_PASSWORD")
+PLAIN = re.compile(r"[A-Za-z0-9._~+/=-]+")
+# Вне демо: значение из .env.example короче и не пройдёт.
 MIN_OPERATOR_PASSWORD = 16
-# Как pydantic читает bool: DEMO_MODE здесь тот же, что у шлюза.
-TRUE_VALUES = {"1", "on", "t", "true", "y", "yes"}
 
 
 def agent_problem(
@@ -208,7 +210,8 @@ def agent_env(
 ) -> dict[str, str]:
     stand = stand or Ports()
     env = {k: v for k, v in base.items() if k.upper() in OS_VARS}
-    env.update({k: v for k in AGENT_VARS if (v := dotenv.get(k)) is not None})
+    # Пустое значение агент заменил бы умолчанием, а BYPASS_TARGETS зависит от портов стенда.
+    env.update({k: v for k in AGENT_VARS if (v := dotenv.get(k)) and v.strip()})
     env["GATEWAY_BASE_URL"] = f"http://127.0.0.1:{stand.gateway}"
     env.setdefault("BYPASS_TARGETS", stand.bypass_targets())
     return env
@@ -317,28 +320,50 @@ def _egress_module() -> ModuleType:
     return module
 
 
+def _settings_problem(error: ValidationError) -> str:
+    problems = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        names = [str(part).upper() for part in item["loc"]]
+        problems.append(": ".join([*names, item["msg"].removeprefix("Value error, ")]))
+    return "; ".join(problems)
+
+
 def container_problem(env: dict[str, str]) -> str | None:
-    """Правила `run` плюс то, что нужно nginx и egress в Compose; None — можно стартовать."""
+    """Правила `agent_problem`, настройки сервисов и требования nginx и egress в Compose;
+    None — можно стартовать. Классы настроек читают окружение процесса, а не `env`."""
     problem = agent_problem(dict(env))
     if problem is not None:
         return problem
-    for name in NGINX_KEYS:
-        if not NGINX_KEY.fullmatch(env.get(name, "")):
-            return f"{name} may contain only letters, digits and ._~+/=-"
-    demo = env.get("DEMO_MODE", "").strip().lower() in TRUE_VALUES
-    if len(env.get("OPERATOR_PASSWORD", "")) < (1 if demo else MIN_OPERATOR_PASSWORD):
-        return (
-            f"set OPERATOR_PASSWORD in .env ({MIN_OPERATOR_PASSWORD}+ characters outside DEMO_MODE)"
-        )
     try:
-        _egress_module().Policy.from_llm_url(env.get("LLM_BASE_URL", ""))
+        gateway = GatewaySettings()
+        AgentSettings()
+    except ValidationError as exc:
+        return _settings_problem(exc)
+    if token := gateway.telegram_bot_token.get_secret_value():
+        try:
+            validate_token(token)
+        except TokenValidationError:
+            return "TELEGRAM_BOT_TOKEN is malformed: copy it from @BotFather or leave it empty"
+    for name in PLAIN_VARS:
+        if not PLAIN.fullmatch(env.get(name, "")):
+            return f"{name} must be set and contain only letters, digits and ._~+/=-"
+    if not gateway.demo_mode:
+        if len(env["OPERATOR_PASSWORD"]) < MIN_OPERATOR_PASSWORD:
+            return f"DEMO_MODE=false needs OPERATOR_PASSWORD of {MIN_OPERATOR_PASSWORD}+ characters"
+        if len(env["AGENT_OPERATOR_KEY"]) < MIN_SECRET:
+            return f"DEMO_MODE=false needs AGENT_OPERATOR_KEY of {MIN_SECRET}+ characters"
+    try:
+        # Моки читают настройки при запросе, а не при старте: без проверки стенд был бы «здоров».
+        for prefix in ("BANK", "CRM"):
+            load_settings(prefix)
+        _egress_module().Upstream.from_env(env)
     except ValueError as exc:
         return str(exc)
     return None
 
 
 def check() -> int:
-    """Сервис config-check в Compose: окружение контейнера — те же значения, что у сервисов."""
+    """Сервис config-check в Compose: проверяет окружение процесса, а не файл `.env`."""
     problem = container_problem(dict(os.environ))
     if problem is not None:
         print(f"config-check: {problem}", file=sys.stderr)

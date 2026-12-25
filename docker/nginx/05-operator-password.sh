@@ -1,5 +1,5 @@
 #!/bin/sh
-# Пароль оператора — в htpasswd (sha512-crypt) на tmpfs; в аргументы процесса он не попадает.
+# Пароль — через stdin cryptpw: в аргументах процесса его показал бы ps.
 set -eu
 : "${OPERATOR_PASSWORD:?OPERATOR_PASSWORD is not set}"
 umask 077

@@ -1,131 +1,147 @@
-"""Выход агента в интернет в Compose: только туннель CONNECT к хосту из LLM_BASE_URL.
+"""Выход агента к LLM в Compose: обратный прокси на один метод одного API.
 
-Агент сидит во внутренней сети без маршрута наружу, и этот прокси — его единственная дорога:
-ни хост с опубликованным портом дашборда, ни произвольный адрес в интернете ему недоступны.
-Запуск: `python egress_proxy.py` (порт 3128).
+Адрес, ключ и модель LLM задаёт только этот процесс, от агента берутся текст сообщений и схемы
+функций: чужой код в агенте не выйдет ни на другой адрес, ни к тому же провайдеру со своим ключом.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
+import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+
+import httpx2
+import uvicorn
+from fastapi import FastAPI, Request, Response
 
 from aff.agent.bootstrap.settings import AgentSettings
 
 PORT = 3128
-HTTPS_PORT = 443
-HEAD_LIMIT = 8192
-HEAD_TIMEOUT_SECONDS = 10.0
+MAX_BODY_BYTES = 4 * 1024 * 1024
 CONNECT_TIMEOUT_SECONDS = 10.0
-# С запасом над LLM_TIMEOUT_SECONDS (60 по умолчанию): молчание модели при генерации — не обрыв.
-IDLE_TIMEOUT_SECONDS = 300.0
-CHUNK = 65536
-
-FORBIDDEN = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-BAD_GATEWAY = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+# Первым срабатывает таймаут агента: его он не повторяет, а 504 от прокси повторил бы.
+TIMEOUT_MARGIN_SECONDS = 5.0
+PASSED_HEADERS = ("content-type", "retry-after")
+PASSED_FIELDS = ("messages", "tools", "tool_choice")
 
 log = logging.getLogger("egress")
 
 
+def _default(name: str) -> str:
+    return str(AgentSettings.model_fields[name].default)
+
+
 @dataclass(frozen=True, slots=True)
-class Policy:
-    host: str
-    port: int = HTTPS_PORT
+class Upstream:
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str
+    timeout: float
 
     @classmethod
-    def from_llm_url(cls, raw: str) -> Policy:
-        url = raw.strip() or str(AgentSettings.model_fields["llm_base_url"].default)
-        parts = urlsplit(url)
-        if parts.scheme != "https" or not parts.hostname:
-            raise ValueError("LLM_BASE_URL must be an https URL to pass the egress proxy")
-        if parts.port not in (None, HTTPS_PORT):
-            raise ValueError("LLM_BASE_URL: the egress proxy passes port 443 only")
-        return cls(parts.hostname.lower())
-
-    def target(self, head: bytes) -> tuple[str, int] | None:
-        """Куда открыть туннель по `CONNECT host:port HTTP/1.x`; None — не пускать."""
-        parts = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
-        if len(parts) != 3 or parts[0] != "CONNECT" or not parts[2].startswith("HTTP/1."):
-            return None
-        host, sep, port = parts[1].rpartition(":")
-        if not sep or host.lower() != self.host or port != str(self.port):
-            return None
-        return self.host, self.port
-
-
-async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    try:
-        while data := await asyncio.wait_for(reader.read(CHUNK), IDLE_TIMEOUT_SECONDS):
-            writer.write(data)
-            await writer.drain()
-    except (OSError, TimeoutError):
-        pass
-    finally:
-        writer.close()
+    def from_env(cls, env: Mapping[str, str]) -> Upstream:
+        url = env.get("LLM_BASE_URL", "").strip() or _default("llm_base_url")
+        try:
+            parts = urlsplit(url)
+            valid = parts.scheme == "https" and parts.hostname and parts.port != 0
+            httpx2.URL(url)
+        except (ValueError, httpx2.InvalidURL):
+            valid = False
+        if not valid:
+            raise ValueError("LLM_BASE_URL must be an https URL")
+        api_key = env.get("LLM_API_KEY", "").strip()
+        if not (api_key.isascii() and api_key.isprintable()):
+            raise ValueError("LLM_API_KEY must contain only ASCII characters")
+        raw_timeout = env.get("LLM_TIMEOUT_SECONDS", "").strip() or _default("llm_timeout_seconds")
+        try:
+            timeout = float(raw_timeout)
+        except ValueError:
+            raise ValueError("LLM_TIMEOUT_SECONDS must be a number") from None
+        model = env.get("LLM_MODEL", "").strip() or _default("llm_model")
+        return cls(url.rstrip("/"), api_key, model, timeout + TIMEOUT_MARGIN_SECONDS)
 
 
-async def _refuse(writer: asyncio.StreamWriter, answer: bytes) -> None:
-    with contextlib.suppress(OSError):
-        writer.write(answer)
-        await writer.drain()
-    writer.close()
+def llm_request(raw: bytes, model: str) -> bytes:
+    """Запрос агента без того, с чем провайдер сам пошёл бы в сеть: ссылок на картинки и файлы в
+    `content`, серверных инструментов (`type` не `function`), полей вроде `search_settings`."""
+    body = json.loads(raw)
+    if not isinstance(body, dict):
+        raise ValueError("body must be an object")
+    for message in body.get("messages") or ():
+        if not isinstance(message.get("content"), str | None):
+            raise ValueError("message content must be text")
+    for tool in body.get("tools") or ():
+        if tool["type"] != "function":
+            raise ValueError("only function tools are allowed")
+    passed = {"model": model} | {name: body[name] for name in PASSED_FIELDS if name in body}
+    return json.dumps(passed, ensure_ascii=False, allow_nan=False).encode()
 
 
-async def handle(
-    policy: Policy, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-) -> None:
-    try:
-        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_SECONDS)
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError, TimeoutError):
-        writer.close()
-        return
-    destination = policy.target(head)
-    if destination is None:
-        # Только метод и цель: заголовки запроса агента в журнал не попадают.
-        request = head.split(b"\r\n", 1)[0].split(b" ")[:2]
-        log.warning("denied %s", b" ".join(request)[:200].decode("latin-1"))
-        await _refuse(writer, FORBIDDEN)
-        return
-    try:
-        upstream_reader, upstream_writer = await asyncio.wait_for(
-            asyncio.open_connection(*destination), CONNECT_TIMEOUT_SECONDS
-        )
-    except (OSError, TimeoutError):
-        log.warning("upstream %s:%s unreachable", *destination)
-        await _refuse(writer, BAD_GATEWAY)
-        return
-    writer.write(ESTABLISHED)
-    await writer.drain()
-    await asyncio.gather(_pipe(reader, upstream_writer), _pipe(upstream_reader, writer))
-
-
-async def start(policy: Policy, host: str, port: int) -> asyncio.Server:
-    return await asyncio.start_server(
-        lambda reader, writer: handle(policy, reader, writer), host, port, limit=HEAD_LIMIT
+def create_app(upstream: Upstream, transport: httpx2.AsyncBaseTransport | None = None) -> FastAPI:
+    client = httpx2.AsyncClient(
+        base_url=upstream.base_url + "/",
+        headers={"Authorization": f"Bearer {upstream.api_key}"},
+        timeout=httpx2.Timeout(upstream.timeout, connect=CONNECT_TIMEOUT_SECONDS),
+        follow_redirects=False,
+        transport=transport,
     )
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        async with client:
+            yield
 
-async def _serve(policy: Policy) -> None:
-    server = await start(policy, "0.0.0.0", PORT)  # noqa: S104 — слушает внутри контейнера
-    async with server:
-        await server.serve_forever()
+    app = FastAPI(
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        redirect_slashes=False,
+        max_body_size=MAX_BODY_BYTES,
+    )
+
+    @app.post("/chat/completions")
+    async def complete(request: Request) -> Response:
+        try:
+            content = llm_request(await request.body(), upstream.model)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+            log.warning("request rejected: %s", type(exc).__name__)
+            return Response(status_code=400)
+        try:
+            answer = await client.post(
+                "chat/completions", content=content, headers={"Content-Type": "application/json"}
+            )
+        except httpx2.TimeoutException:
+            return Response(status_code=504)
+        except httpx2.HTTPError as exc:
+            log.warning("LLM unreachable: %s", type(exc).__name__)
+            return Response(status_code=502)
+        headers = {name: answer.headers[name] for name in PASSED_HEADERS if name in answer.headers}
+        return Response(answer.content, answer.status_code, headers)
+
+    return app
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
-        policy = Policy.from_llm_url(os.environ.get("LLM_BASE_URL", ""))
+        upstream = Upstream.from_env(os.environ)
     except ValueError as exc:
         print(f"egress: {exc}", file=sys.stderr)
         return 1
-    log.info("CONNECT allowed only to %s:%s", policy.host, policy.port)
-    asyncio.run(_serve(policy))
+    log.info("passes POST /chat/completions to %s", upstream.base_url)
+    uvicorn.run(
+        create_app(upstream),
+        host="0.0.0.0",  # noqa: S104 — слушает внутри контейнера
+        port=PORT,
+        proxy_headers=False,
+        server_header=False,
+    )
     return 0
 
 

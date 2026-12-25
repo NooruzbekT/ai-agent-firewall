@@ -38,6 +38,17 @@ function sameOriginOnly(proxy: Record<string, ProxyOptions>): Plugin {
   };
 }
 
+// Ответы агента недоверенные: 307 на /api/ браузер повторил бы как свой запрос, а прокси добавил бы
+// ключ администратора. Состояние origin (cookie, service worker) агенту тоже не менять, а в окно
+// входа по его WWW-Authenticate оператор ввёл бы пароль, и браузер отдал бы его агенту.
+const UNTRUSTED_HEADERS = [
+  "location",
+  "set-cookie",
+  "clear-site-data",
+  "service-worker-allowed",
+  "www-authenticate",
+];
+
 function port(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
@@ -62,6 +73,10 @@ export default defineConfig(({ command, mode }) => {
       target: `http://127.0.0.1:${port(env.DEV_AGENT_PORT, 8100)}`,
       rewrite: (path) => path.replace(/^\/agent-api/, ""),
       headers: { "X-Operator-Key": operatorKey },
+      configure: (server) =>
+        void server.on("proxyRes", (res) => {
+          for (const name of UNTRUSTED_HEADERS) delete res.headers[name];
+        }),
     },
   };
 

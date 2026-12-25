@@ -1,4 +1,4 @@
-# ${VAR} раскрывает envsubst образа при старте контейнера; переменные nginx ($host…) не трогает.
+# ${VAR} подставляет envsubst при старте контейнера: ключей в образе нет.
 
 resolver 127.0.0.11 valid=10s ipv6=off;
 
@@ -12,8 +12,8 @@ upstream aff_agent {
     server agent:8100 resolve;
 }
 
-# Ключи подставляет nginx, поэтому чужая страница в браузере оператора не должна до него
-# дотягиваться — те же правила, что у прокси Vite. Пустые заголовки — запрос не из браузера.
+# Ключи подставляет nginx: чужой странице в браузере оператора сюда нельзя (как в vite.config.ts).
+# Пустой Origin бывает и у своих GET, пустой Sec-Fetch-Site — у curl и demo.py.
 map $http_sec_fetch_site $aff_foreign_site {
     default      1;
     ""           0;
@@ -26,8 +26,7 @@ map "$http_origin|$scheme://$http_host" $aff_foreign_origin {
     "~^(.+)\|\1$"  0;
 }
 
-# Только свои имена: страница, перепривязавшая свой домен на 127.0.0.1 (DNS rebinding), для
-# браузера своя (Origin совпадает с Host), а пароль демо известен.
+# DNS rebinding: для браузера такая страница своя (Origin совпадает с Host), а пароль демо известен.
 map $http_host $aff_foreign_host {
     default                 1;
     "localhost:${WEB_PORT}" 0;
@@ -36,10 +35,17 @@ map $http_host $aff_foreign_host {
     127.0.0.1               0;
 }
 
-server_tokens off;
+# Ответ API, открытый как страница, исполнялся бы в origin дашборда, а агент недоверенный.
+map $uri $aff_csp {
+    default                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    "~^/(api|agent-api)/"  "default-src 'none'; sandbox; frame-ancestors 'none'";
+}
 
-# Только адрес в сети edge: в остальных сетях порт закрыт. Пароль — на случай, когда до
-# опубликованного порта дотягивается не браузер оператора (другой процесс на его машине).
+server_tokens off;
+# Адрес пересозданного контейнера nginx помнит до 10 с: по умолчанию запрос ждал бы его 60 с.
+proxy_connect_timeout 2s;
+
+# Не 0.0.0.0: иначе сервер с ключами доступен из сети agents. Пароль — от чужих процессов на хосте.
 server {
     listen ${EDGE_ADDR}:8080;
 
@@ -51,7 +57,7 @@ server {
     root /usr/share/nginx/html;
     client_max_body_size 256k;
 
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy $aff_csp always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "no-referrer" always;
     add_header X-Frame-Options "DENY" always;
@@ -66,6 +72,10 @@ server {
         proxy_set_header X-Admin-Key "${ADMIN_API_KEY}";
     }
 
+    location ~ ^/agent-api/(docs|redoc|openapi\.json) {
+        return 404;
+    }
+
     location /agent-api/ {
         if ($aff_foreign_site) { return 403; }
         if ($aff_foreign_origin) { return 403; }
@@ -73,6 +83,27 @@ server {
         # Пароль оператора (Basic) агенту не отдаём.
         proxy_set_header Authorization "";
         proxy_set_header X-Operator-Key "${AGENT_OPERATOR_KEY}";
+        # 307 на /api/ браузер повторил бы как свой запрос, а nginx добавил бы ключ администратора:
+        # агент одобрил бы собственную заявку. X-Accel-Redirect — внутренний GET с тем же ключом.
+        proxy_hide_header Location;
+        proxy_ignore_headers X-Accel-Redirect;
+        # Состояние origin общее с дашбордом: агент разлогинил бы оператора или поставил свой
+        # cookie или service worker.
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Service-Worker-Allowed;
+        # Первый nosniff главнее, а свой nginx дописывает последним.
+        proxy_hide_header X-Content-Type-Options;
+        # На 401 и без WWW-Authenticate браузер забывает пароль всего origin.
+        proxy_intercept_errors on;
+        error_page 401 = @agent_401;
+    }
+
+    # Сюда попадает и отказ самого nginx, но у него нет ответа upstream.
+    location @agent_401 {
+        auth_basic off;
+        if ($upstream_status) { return 502; }
+        return 401;
     }
 
     location /assets/ {

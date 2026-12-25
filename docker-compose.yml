@@ -1,14 +1,10 @@
 name: aff
 
-# Сети:
-#   vault  — моки и шлюз; internal: агенту туда дороги нет;
-#   agents — агент, шлюз, nginx, egress; internal: у агента нет маршрута ни наружу, ни к хосту
-#            (на Docker Desktop хост отдаёт опубликованный порт по host.docker.internal);
-#   public — шлюз (Telegram) и egress (LLM для агента) — выход в интернет;
-#   edge   — только nginx; через неё (опубликованный порт) приходит браузер.
-# Ключи администратора и оператора подставляет nginx и только на адресе в edge.
-# У internal-сетей мост без IP: иначе с его адреса (шлюз сети) открыты сервисы хоста на 0.0.0.0.
-# Подсеть edge и адрес nginx (x-edge-addr) меняются вместе.
+# vault и agents — internal: из них нет маршрута ни наружу, ни к хосту (на Docker Desktop хост
+# отдаёт опубликованный порт по host.docker.internal). Мост у них без IP: иначе по его адресу
+# открыты сервисы хоста на 0.0.0.0.
+# edge — только nginx, ключи он подставляет лишь на адресе в ней; подсеть и x-edge-addr меняются
+# вместе.
 networks:
   vault:
     internal: true
@@ -30,18 +26,23 @@ volumes:
   crm-data: {}
 
 x-hardened: &hardened
+  init: true
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  tmpfs: [/tmp]
+  tmpfs: ["/tmp:size=64m"]
+  mem_limit: 512m
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
   restart: unless-stopped
 
-# Переменные агента (AGENT_VARS в dev.py): явный список, ключей систем и администратора нет.
+# AGENT_VARS из dev.py без LLM_BASE_URL и LLM_API_KEY: их знает только egress. Ключей систем и
+# администратора агенту не давать.
 x-agent-env: &agent-env
   AGENT_API_KEY: ${AGENT_API_KEY:-}
   AGENT_OPERATOR_KEY: ${AGENT_OPERATOR_KEY:-}
-  LLM_BASE_URL: ${LLM_BASE_URL:-}
-  LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_MODEL: ${LLM_MODEL:-}
   LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-}
   GATEWAY_TIMEOUT_SECONDS: ${GATEWAY_TIMEOUT_SECONDS:-}
@@ -89,8 +90,8 @@ services:
       timeout: 5s
       retries: 12
 
-  # `dev.py check` до старта шлюза и агента. Значения — те же, что получат сервисы: свои
-  # переменные агент и nginx берут подстановкой (оболочка главнее .env), шлюз — из .env.
+  # Те же значения, что получат сервисы: подстановка берёт оболочку раньше .env, env_file — только
+  # .env.
   config-check:
     <<: *backend
     restart: "no"
@@ -98,7 +99,13 @@ services:
     env_file: [.env]
     environment:
       <<: *agent-env
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      BANK_API_KEY: ${BANK_API_KEY:-}
+      CRM_API_KEY: ${CRM_API_KEY:-}
+      MOCK_REQUIRE_GATEWAY_SIGNATURE: ${MOCK_REQUIRE_GATEWAY_SIGNATURE:-true}
+      GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
     network_mode: none
 
@@ -107,16 +114,25 @@ services:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
-    pull_policy: build
     command: [uvicorn, aff.gateway.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers, --no-server-header]
     env_file: [.env]
-    # Адреса целевых систем — всегда имена в vault: .env мог остаться от make dev.
-    # ADMIN_API_KEY — тот же, что подставит nginx.
+    # Перекрывает .env: там могли остаться адреса 127.0.0.1, а ключи должны совпасть с ключами
+    # моков и nginx. Пустые — чужие секреты, шлюзу они не нужны.
     environment:
       BANK_BASE_URL: http://bank-mock:9001
+      BANK_API_KEY: ${BANK_API_KEY:?set BANK_API_KEY in .env}
       CRM_BASE_URL: http://crm-mock:9002
+      CRM_API_KEY: ${CRM_API_KEY:?set CRM_API_KEY in .env}
+      GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
-    # Политики и манифесты с хоста: «Перечитать с диска» видит правку без пересборки.
+      OPERATOR_PASSWORD: ""
+      AGENT_API_KEY: ""
+      AGENT_OPERATOR_KEY: ""
+      LLM_API_KEY: ""
+    mem_limit: 1g
+    # Остановка ждёт отправку в Telegram и закрытие сеанса бота.
+    stop_grace_period: 20s
+    # С хоста, а не из образа: «Перечитать с диска» видит правку политик.
     volumes:
       - gateway-data:/app/backend/data
       - ./backend/config:/app/backend/config:ro
@@ -131,12 +147,14 @@ services:
       timeout: 5s
       retries: 24
 
-  # Единственный выход агента наружу: туннель только к хосту LLM_BASE_URL, порт 443.
   egress:
     <<: *backend
     command: [python, /app/scripts/egress_proxy.py]
     environment:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-}
     networks: [agents, public]
     healthcheck:
       test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
@@ -150,8 +168,10 @@ services:
     environment:
       <<: *agent-env
       GATEWAY_BASE_URL: http://gateway:8000
-      HTTPS_PROXY: http://egress:3128
-      NO_PROXY: gateway
+      LLM_BASE_URL: http://egress:3128
+      # Не ключ, а признак, что он задан: настоящий подставляет egress.
+      LLM_API_KEY: ${LLM_API_KEY:+set-in-egress}
+    cpus: 1.0
     networks: [agents]
     depends_on:
       config-check: {condition: service_completed_successfully}
@@ -176,7 +196,7 @@ services:
       AGENT_OPERATOR_KEY: ${AGENT_OPERATOR_KEY:?set AGENT_OPERATOR_KEY in .env}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:?set OPERATOR_PASSWORD in .env}
     tmpfs:
-      - /tmp:uid=101,gid=101
+      - /tmp:uid=101,gid=101,size=64m
       - /etc/nginx/conf.d:uid=101,gid=101
     ports:
       - 127.0.0.1:${WEB_PORT:-8080}:8080

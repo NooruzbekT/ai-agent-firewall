@@ -19,7 +19,9 @@ class MockSettings:
         if not self.api_key:
             raise ValueError(f"{self.service}: API key is required")
         if self.require_signature and not self.signing_secret:
-            raise ValueError(f"{self.service}: signature required but no signing secret")
+            raise ValueError(
+                f"{self.service}: signature required but GATEWAY_SIGNING_SECRET is empty"
+            )
 
 
 def _flag(value: str | None) -> bool:

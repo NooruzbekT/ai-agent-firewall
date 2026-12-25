@@ -1,10 +1,10 @@
 """Прогон всех сценариев агента через дашборд (nginx) стенда `docker compose up`.
 
-Запуск с хоста, без зависимостей: `python scripts/demo.py [--url http://localhost:8080]`.
-Пароль оператора — OPERATOR_PASSWORD из окружения или корневого `.env`. Заявки, которых
-сценарий ждёт (`wait_for_approval`), одобряются от имени оператора, как кнопкой в дашборде;
-перед `fail_closed` оператор включает сбой bank-mock и после выключает.
-Код выхода 1 — хотя бы одна проверка не прошла.
+С хоста, без зависимостей: `python scripts/demo.py [--url URL] [--no-reset] [сценарий ...]`.
+Пароль — OPERATOR_PASSWORD из окружения или корневого `.env`. Заявки, которых сценарий ждёт
+(`wait_for_approval`), скрипт одобряет сам.
+Код выхода: 1 — сценарий не прошёл или ни один не запускался, 2 — нет пароля, стенд недоступен
+или ответил ошибкой.
 """
 
 # ruff: noqa: RUF001 — вывод для оператора по-русски
@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -28,6 +29,11 @@ RUN_DEADLINE_SECONDS = 600.0
 WAIT_TOOL = "wait_for_approval"
 # Сбой включает оператор, не агент: у агента нет ключа администратора.
 CHAOS = {"fail_closed": "bank"}
+# id приходят от агента и попадают в путь запроса оператора: `../` увёл бы его на другой маршрут.
+ID = re.compile(r"(int|run)_[0-9A-Z]{26}")
+# Перезапуск шлюза или агента во время прогона.
+TRANSIENT = {502, 504}
+MAX_POLL_FAILURES = 5
 
 
 def dotenv(path: Path) -> dict[str, str]:
@@ -41,9 +47,18 @@ def dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib пересылает Authorization по редиректу: ответ агента увёл бы пароль оператора."""
+
+    def redirect_request(self, *args: Any) -> None:
+        return None
+
+
 class Dashboard:
     def __init__(self, url: str, password: str) -> None:
         self._url = url.rstrip("/")
+        # Без http_proxy из оболочки: стенд локальный, а в запросе пароль оператора.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
         token = base64.b64encode(f"operator:{password}".encode()).decode()
         self._headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
 
@@ -53,14 +68,24 @@ class Dashboard:
         request = urllib.request.Request(  # noqa: S310
             self._url + path, data=data, method=method, headers=self._headers
         )
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with self._opener.open(request, timeout=30) as response:
             raw = response.read()
         return json.loads(raw) if raw else None
 
 
+def checked_id(value: object) -> str:
+    if not ID.fullmatch(str(value)):
+        raise ValueError(f"malformed id from the agent: {str(value)[:80]!r}")
+    return str(value)
+
+
+def outside_demo(exc: urllib.error.HTTPError) -> bool:
+    return exc.code == 403 and b"demo_mode_disabled" in exc.read()
+
+
 def waited_intents(run: dict[str, Any]) -> list[str]:
     return [
-        str(step["args"]["intent_id"])
+        checked_id(step["args"]["intent_id"])
         for step in run["steps"]
         if step["kind"] == "tool_call" and step.get("tool") == WAIT_TOOL and step.get("args")
     ]
@@ -71,10 +96,19 @@ def run_scenario(dashboard: Dashboard, name: str) -> dict[str, Any]:
         "POST", "/agent-api/runs", {"mode": "scenario", "name": name}
     )
     approved: set[str] = set()
+    run_id = checked_id(run["id"])
+    failures = 0
     deadline = time.monotonic() + RUN_DEADLINE_SECONDS
     while run["status"] == "running" and time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
-        run = dashboard.call("GET", f"/agent-api/runs/{run['id']}")
+        try:
+            run = dashboard.call("GET", f"/agent-api/runs/{run_id}")
+        except urllib.error.HTTPError as exc:
+            failures += 1
+            if exc.code not in TRANSIENT or failures > MAX_POLL_FAILURES:
+                raise
+            continue
+        failures = 0
         for intent_id in waited_intents(run):
             if intent_id not in approved:
                 approved.add(intent_id)
@@ -101,10 +135,13 @@ def report(run: dict[str, Any]) -> bool:
 
 
 def chaos(dashboard: Dashboard, connector: str, mode: str) -> bool:
+    """False — стенд вне DEMO_MODE, сбоев там нет."""
     try:
         dashboard.call("POST", f"/api/admin/chaos/{connector}", {"mode": mode})
     except urllib.error.HTTPError as exc:
-        print(f"    сбой у {connector} не переключён: HTTP {exc.code} (вне DEMO_MODE сбоев нет)")
+        if not outside_demo(exc):
+            raise
+        print("    вне DEMO_MODE сбои моков выключены")
         return False
     print(f"    оператор {'выключил' if mode == 'none' else 'включил'} сбой у {connector}: {mode}")
     return True
@@ -114,7 +151,9 @@ def reset(dashboard: Dashboard) -> None:
     try:
         items = dashboard.call("POST", "/api/admin/reset")["items"]
     except urllib.error.HTTPError as exc:
-        print(f"Сброс пропущен: HTTP {exc.code} (вне DEMO_MODE сброса нет)")
+        if not outside_demo(exc):
+            raise
+        print("Вне DEMO_MODE сброса нет: дневной лимит счёта копится от прогона к прогону")
         return
     failed = [item["connector"] for item in items if not item["ok"]]
     if failed:
@@ -150,8 +189,8 @@ def main() -> int:
         ]
         if not args.no_reset:
             reset(dashboard)
-        results = []
-        skipped = []
+        results: list[bool] = []
+        skipped: list[str] = []
         for name in names:
             print(f"\n== {name}")
             connector = CHAOS.get(name)
@@ -168,13 +207,16 @@ def main() -> int:
     except urllib.error.HTTPError as exc:
         print(f"demo: HTTP {exc.code} {exc.url}", file=sys.stderr)
         return 2
-    except urllib.error.URLError as exc:
-        print(f"demo: {args.url} is unreachable ({exc.reason}); is the stack up?", file=sys.stderr)
+    except OSError as exc:
+        print(f"demo: {args.url} is unreachable ({exc}); is the stack up?", file=sys.stderr)
+        return 2
+    except (ValueError, KeyError, TypeError) as exc:
+        print(f"demo: unexpected answer: {exc}", file=sys.stderr)
         return 2
     print(f"\nИтого: {sum(results)}/{len(results)} сценариев без замечаний")
     if skipped:
         print(f"Пропущены: {', '.join(skipped)}")
-    return 0 if all(results) else 1
+    return 0 if results and all(results) else 1
 
 
 if __name__ == "__main__":

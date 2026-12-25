@@ -41,8 +41,6 @@ test-front:
 up:
 	docker compose up -d --build
 
-# Данные шлюза и моков остаются; с нуля — docker compose down -v: тома только вместе,
-# иначе журнал шлюза разойдётся с состоянием моков.
 down:
 	docker compose down
 

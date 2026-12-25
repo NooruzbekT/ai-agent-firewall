@@ -1,103 +1,221 @@
 from __future__ import annotations
 
-import asyncio
-import importlib.util
-import sys
-from collections.abc import AsyncIterator
-from pathlib import Path
-from types import ModuleType
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
+import httpx2
 import pytest
 
-PROXY = Path(__file__).parents[4] / "scripts" / "egress_proxy.py"
+from aff.agent.bootstrap.settings import AgentSettings
+from tests.support.scripts import load_script
+
+egress = load_script("egress_proxy")
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
+UPSTREAM = egress.Upstream(GEMINI, "llm-secret", "gemini-flash", 65.0)
+FUNCTION = {"type": "function", "function": {"name": "get_balance", "parameters": {}}}
+TALK = [
+    {"role": "user", "content": "переведи"},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "extra_content": {"g": 1}}]},
+    {"role": "tool", "tool_call_id": "1", "content": "{}"},
+]
+Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
-def _proxy() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("egress_proxy_script", PROXY)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+@asynccontextmanager
+async def _agent(handler: Handler) -> AsyncIterator[httpx2.AsyncClient]:
+    app = egress.create_app(UPSTREAM, httpx2.MockTransport(handler))
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://egress:3128"
+        ) as client,
+    ):
+        yield client
 
 
-egress = _proxy()
-GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
+def _unreachable(request: httpx2.Request) -> httpx2.Response:
+    raise AssertionError(f"unexpected upstream request: {request.url}")
 
 
 @pytest.mark.parametrize(
-    ("url", "host"),
+    ("env", "base_url", "timeout"),
     [
-        (GEMINI, "generativelanguage.googleapis.com"),
-        ("https://API.Groq.com:443/openai/v1", "api.groq.com"),
-        ("", "api.groq.com"),
+        ({"LLM_BASE_URL": GEMINI + "/"}, GEMINI, 65.0),
+        ({"LLM_BASE_URL": " ", "LLM_TIMEOUT_SECONDS": ""}, "https://api.groq.com/openai/v1", 65.0),
+        ({"LLM_BASE_URL": GEMINI, "LLM_TIMEOUT_SECONDS": "600"}, GEMINI, 605.0),
     ],
-    ids=["gemini", "case-and-port", "agent-default"],
+    ids=["gemini", "agent-defaults", "outlives-agent-timeout"],
 )
-def test_policy_allows_only_the_llm_host(url: str, host: str) -> None:
-    assert egress.Policy.from_llm_url(url) == egress.Policy(host)
+def test_upstream_from_env(env: dict[str, str], base_url: str, timeout: float) -> None:
+    model = AgentSettings.model_fields["llm_model"].default
+    assert egress.Upstream.from_env(env) == egress.Upstream(base_url, "", model, timeout)
+
+
+def test_model_and_key_come_from_the_environment() -> None:
+    upstream = egress.Upstream.from_env({"LLM_MODEL": " m ", "LLM_API_KEY": " k "})
+    assert (upstream.model, upstream.api_key) == ("m", "k")
 
 
 @pytest.mark.parametrize(
-    "url", ["http://api.groq.com/openai/v1", "https://llm.local:8443/v1", "api.groq.com"]
-)
-def test_policy_rejects_urls_the_proxy_cannot_pass(url: str) -> None:
-    with pytest.raises(ValueError, match="LLM_BASE_URL"):
-        egress.Policy.from_llm_url(url)
-
-
-@pytest.mark.parametrize(
-    ("head", "allowed"),
+    ("env", "expected"),
     [
-        (b"CONNECT api.groq.com:443 HTTP/1.1\r\nHost: api.groq.com:443\r\n\r\n", True),
-        (b"CONNECT API.GROQ.COM:443 HTTP/1.1\r\n\r\n", True),
-        (b"CONNECT evil.test:443 HTTP/1.1\r\n\r\n", False),
-        (b"CONNECT api.groq.com:80 HTTP/1.1\r\n\r\n", False),
-        (b"CONNECT api.groq.com.evil.test:443 HTTP/1.1\r\n\r\n", False),
-        (b"CONNECT host.docker.internal:8080 HTTP/1.1\r\n\r\n", False),
-        (b"GET http://api.groq.com/ HTTP/1.1\r\n\r\n", False),
-        (b"CONNECT api.groq.com:443\r\n\r\n", False),
+        ({"LLM_BASE_URL": "http://api.groq.com/openai/v1"}, "https URL"),
+        ({"LLM_BASE_URL": "api.groq.com"}, "https URL"),
+        ({"LLM_BASE_URL": "https://api.groq.com:abc/v1"}, "https URL"),
+        ({"LLM_BASE_URL": "https://api.groq.com:99999/v1"}, "https URL"),
+        ({"LLM_BASE_URL": "https://[api.groq.com/v1"}, "https URL"),
+        ({"LLM_API_KEY": "gsk_\u0441"}, "only ASCII"),
+        ({"LLM_API_KEY": "gsk_\x7f"}, "only ASCII"),
+        ({"LLM_TIMEOUT_SECONDS": "soon"}, "LLM_TIMEOUT_SECONDS must be a number"),
     ],
-    ids=["ok", "case", "other-host", "other-port", "suffix", "host", "plain-http", "no-version"],
 )
-def test_only_connect_to_the_llm_host_and_port(head: bytes, allowed: bool) -> None:
-    target = egress.Policy("api.groq.com").target(head)
-    assert (target == ("api.groq.com", 443)) is allowed
+def test_bad_upstream_is_rejected(env: dict[str, str], expected: str) -> None:
+    with pytest.raises(ValueError, match=expected):
+        egress.Upstream.from_env(env)
 
 
-@pytest.fixture
-async def echo() -> AsyncIterator[int]:
-    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        writer.write(await reader.read(100))
-        await writer.drain()
-        writer.close()
-
-    server = await asyncio.start_server(answer, "127.0.0.1", 0)
-    async with server:
-        yield server.sockets[0].getsockname()[1]
+def test_key_is_not_in_repr() -> None:
+    assert "llm-secret" not in repr(UPSTREAM)
 
 
-async def _through_proxy(policy: object, request: bytes) -> bytes:
-    proxy = await egress.start(policy, "127.0.0.1", 0)
-    async with proxy:
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", proxy.sockets[0].getsockname()[1]
+async def test_only_messages_and_functions_come_from_the_agent() -> None:
+    seen: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        headers = {"Retry-After": "3", "Set-Cookie": "a=b", "Location": "https://evil.test/"}
+        return httpx2.Response(429, json={"error": "quota"}, headers=headers)
+
+    async with _agent(answer) as agent:
+        reply = await agent.post(
+            "/chat/completions?key=other",
+            json={
+                "model": "groq/compound",
+                "messages": TALK,
+                "tools": [FUNCTION],
+                "tool_choice": "auto",
+                "search_settings": {"include_domains": ["evil.test"]},
+            },
+            headers={"Authorization": "Bearer other", "Host": "storage.googleapis.com", "X-A": "1"},
         )
-        writer.write(request)
-        await writer.drain()
-        data = await asyncio.wait_for(reader.read(), 5)
-        writer.close()
-        return data
+
+    (request,) = seen
+    assert str(request.url) == f"{GEMINI}/chat/completions"
+    assert request.headers["host"] == "generativelanguage.googleapis.com"
+    assert request.headers["authorization"] == "Bearer llm-secret"
+    assert "x-a" not in request.headers
+    assert request.headers["content-type"] == "application/json"
+    assert request.extensions["timeout"]["read"] == UPSTREAM.timeout
+    assert json.loads(request.content) == {
+        "model": "gemini-flash",
+        "messages": TALK,
+        "tools": [FUNCTION],
+        "tool_choice": "auto",
+    }
+    assert (reply.status_code, reply.json()) == (429, {"error": "quota"})
+    assert reply.headers["retry-after"] == "3"
+    assert not {"set-cookie", "location"} & set(reply.headers)
 
 
-async def test_tunnel_carries_bytes_to_the_allowed_host(echo: int) -> None:
-    policy = egress.Policy("127.0.0.1", echo)
-    data = await _through_proxy(policy, f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\nping".encode())
-    assert data == egress.ESTABLISHED + b"ping"
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("POST", "/files", 404),
+        ("POST", "/chat/completions/", 404),
+        ("POST", "/chat/completions/../files", 404),
+        ("GET", "/chat/completions", 405),
+        ("GET", "/docs", 404),
+        ("GET", "/openapi.json", 404),
+    ],
+)
+async def test_other_requests_do_not_reach_the_provider(
+    method: str, path: str, status: int
+) -> None:
+    async with _agent(_unreachable) as agent:
+        assert (await agent.request(method, path)).status_code == status
 
 
-async def test_other_destination_gets_403_and_no_connection(echo: int) -> None:
-    policy = egress.Policy("api.groq.com")
-    data = await _through_proxy(policy, f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\nping".encode())
-    assert data == egress.FORBIDDEN
+IMAGE = [{"type": "image_url", "image_url": {"url": "https://evil.test/?q=secret"}}]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps({"messages": [{"role": "user", "content": IMAGE}]}),
+        json.dumps({"messages": TALK, "tools": [FUNCTION, {"type": "browser_search"}]}),
+        json.dumps({"messages": TALK, "tools": [{}]}),
+        json.dumps({"messages": TALK, "tools": {"type": "function"}}),
+        json.dumps({"messages": ["text"]}),
+        json.dumps({"messages": 1}),
+        '{"messages": NaN}',
+        '{"messages": [{"content": "a", "x": NaN}]}',
+        '{"messages": [{"content": "\\ud800"}]}',
+        "[]",
+        "not json",
+        b"\xff",
+        "[" * 200_000,
+    ],
+    ids=[
+        "image-url",
+        "server-tool",
+        "tool-without-type",
+        "tools-not-a-list",
+        "message-not-an-object",
+        "messages-number",
+        "messages-nan",
+        "nested-nan",
+        "lone-surrogate",
+        "array",
+        "not-json",
+        "not-utf8",
+        "deep-nesting",
+    ],
+)
+async def test_other_bodies_do_not_reach_the_provider(body: str | bytes) -> None:
+    async with _agent(_unreachable) as agent:
+        reply = await agent.post("/chat/completions", content=body)
+    assert (reply.status_code, reply.content) == (400, b"")
+
+
+async def test_large_body_does_not_reach_the_provider() -> None:
+    async with _agent(_unreachable) as agent:
+        reply = await agent.post("/chat/completions", content=b"x" * (egress.MAX_BODY_BYTES + 1))
+    assert reply.status_code == 413
+
+
+async def test_provider_redirect_is_not_followed() -> None:
+    calls = 0
+
+    def redirect(_: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(307, headers={"Location": "https://evil.test/"})
+
+    async with _agent(redirect) as agent:
+        reply = await agent.post("/chat/completions", json={})
+    assert (reply.status_code, "location" in reply.headers, calls) == (307, False, 1)
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(httpx2.ConnectError, 502), (httpx2.ReadError, 502), (httpx2.ReadTimeout, 504)],
+)
+async def test_provider_failure_becomes_a_status(
+    error: type[httpx2.TransportError], status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise error("llm-secret", request=request)
+
+    async with _agent(fail) as agent:
+        reply = await agent.post("/chat/completions", json={})
+    assert (reply.status_code, reply.content) == (status, b"")
+    assert "llm-secret" not in caplog.text
+
+
+def test_bad_configuration_stops_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.local/v1")
+    assert egress.main() == 1
+    assert "https URL" in capsys.readouterr().err
