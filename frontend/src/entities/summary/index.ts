@@ -1,4 +1,10 @@
 export { summaryQueries } from "./api/queries";
+export { useGatewayAnswers } from "./api/useGatewayAnswers";
+export { useResourceNames } from "./api/useResourceNames";
+export { useSystemStates } from "./api/useSystemStates";
+export { auditHealth } from "./model/audit-health";
 export { approvalFatigue } from "./model/fatigue";
+export { flowOf, type Lane } from "./model/flow";
 export { summaryKeys } from "./model/keys";
+export { systemState } from "./model/system-state";
 export type { ApprovalStats, Summary } from "./model/types";

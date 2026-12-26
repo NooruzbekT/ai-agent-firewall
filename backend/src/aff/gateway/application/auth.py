@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from aff.gateway.application.audit import AuditWriter
+from aff.gateway.application.audit import UNKNOWN_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.ports.uow import UnitOfWorkFactory
 from aff.shared.crypto import constant_time_equals, sha256_hex
 from aff.shared.jsontypes import JsonObject, JsonValue
 
-UNKNOWN_ACTOR = "unknown"
 MAX_AUDIT_PATH = 256
 
 

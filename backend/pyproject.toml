@@ -30,7 +30,14 @@ dev = [
     "mypy>=2.5.0",
     "import-linter>=2.18",
     "types-PyYAML>=6.0.12",
+    "hatchling>=1.27",
 ]
+# Отдельно: образам шлюза и агента SDK не нужен.
+mcp = ["mcp>=2.4.1,<3"]
+
+# С dev-mode-dirs editable-установка обходится без пакета editables.
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/aff"]
@@ -58,15 +65,19 @@ known-first-party = ["aff", "tests"]
 "src/aff/gateway/domain/errors.py" = ["S105"]
 "src/aff/gateway/domain/entities/audit_event.py" = ["S105"]
 "src/aff/shared/ids.py" = ["S105"]
-# S105: ключ "token" в ответе шлюза, который рантайм агента вырезает, а не секрет.
+# S105: TOKEN_KEY — имя поля в ответе шлюза, а не секрет.
 "src/aff/agent/application/tool_runtime.py" = ["S105"]
-# RUF001: тексты шагов и описания сценариев — интерфейс на русском (раздел 19).
+# RUF001: тексты шагов и описания сценариев — интерфейс на русском.
 "src/aff/agent/application/scenarios/*.py" = ["RUF001"]
+"src/aff/gateway/infrastructure/notifications/telegram/*.py" = ["RUF001"]
+"tests/**/test_telegram*.py" = ["RUF001"]
+# S603: команды из констант и путей к python и node, без оболочки.
+"../scripts/dev.py" = ["S603"]
 
 [tool.mypy]
 python_version = "3.13"
 mypy_path = "src"
-files = ["src", "tests"]
+files = ["src", "tests", "../scripts"]
 explicit_package_bases = true
 strict = true
 warn_unreachable = true
@@ -129,6 +140,18 @@ forbidden_modules = ["fastapi", "starlette", "sqlalchemy", "aiosqlite", "httpx",
 name = "services are independent"
 type = "independence"
 modules = ["aff.gateway", "aff.agent", "aff.mocks"]
+
+[[tool.importlinter.contracts]]
+name = "mcp: only the public API of the gateway"
+type = "forbidden"
+source_modules = ["aff.mcp"]
+forbidden_modules = ["aff.gateway", "aff.mocks", "aff.agent.bootstrap", "aff.agent.presentation"]
+
+[[tool.importlinter.contracts]]
+name = "services work without the mcp extra"
+type = "forbidden"
+source_modules = ["aff.gateway", "aff.agent", "aff.mocks", "aff.shared"]
+forbidden_modules = ["aff.mcp", "mcp", "mcp_types"]
 
 [[tool.importlinter.contracts]]
 name = "shared depends on no service"

@@ -17,9 +17,9 @@ export function ReconcileOperationButton({
       icon={<SearchCheck size={14} />}
       loading={reconcile.isPending}
       onClick={() => reconcile.mutate(operation.id)}
-      title="Спросить целевую систему, выполнилась ли операция"
+      title="Спросить систему, исполнилась ли операция"
     >
-      Сверить исход
+      Проверить исход
     </Button>
   );
 }

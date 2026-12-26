@@ -82,10 +82,6 @@ class IntentToken:
             )
         self.status = to
 
-    def use(self, at: datetime) -> None:
-        self._leave_issued(TokenStatus.USED)
-        self.used_at = at
-
     def revoke(self, reason: str) -> None:
         self._leave_issued(TokenStatus.REVOKED)
         self.revoked_reason = reason

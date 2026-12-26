@@ -178,7 +178,36 @@ async def test_step_limit(make_stack: StackFactory) -> None:
     run = await stack.finished(await stack.start(mode="llm", task="loop forever"))
 
     assert len(llm.requests) == 3
-    assert run["steps"][-1]["text"] == "Достигнут лимит обращений к LLM (3)"
+    assert run["status"] == "error"
+    assert run["steps"][-1]["text"] == "Исчерпан лимит обращений к модели (3), задача не завершена"
+
+
+async def test_step_limit_shows_what_was_already_executed(make_stack: StackFactory) -> None:
+    llm = StubLlm(
+        [
+            LlmReply(
+                None, (call("preview_operation", {"action": "bank.transfer", "params": TRANSFER}),)
+            ),
+            _execute_previewed("bank.transfer", TRANSFER),
+        ]
+    )
+    stack = await make_stack(llm=llm, max_steps=2)
+
+    run = await stack.finished(await stack.start(mode="llm", task="Переведи 250"))
+
+    assert run["status"] == "error"
+    assert run["steps"][-1]["text"].endswith("Исполнено действий до этого: 1")
+    assert run["summary"]["executed"] == 1
+
+
+@pytest.mark.parametrize("content", [None, "", "  \n"])
+async def test_empty_reply_is_an_error(make_stack: StackFactory, content: str | None) -> None:
+    stack = await make_stack(llm=StubLlm([LlmReply(content)]))
+
+    run = await stack.finished(await stack.start(mode="llm", task="t"))
+
+    assert run["status"] == "error"
+    assert run["steps"][-1]["text"] == "Модель вернула пустой ответ, задача не завершена"
 
 
 async def test_bad_tool_arguments_are_returned_to_llm(make_stack: StackFactory) -> None:
@@ -268,6 +297,34 @@ async def test_non_finite_arguments_are_returned_to_llm(make_stack: StackFactory
     errors = [s["result"]["error"] for s in run["steps"] if s["kind"] == "tool_result"]
     assert errors == ["invalid_arguments", "invalid_arguments"]
     assert "intent_created" not in await stack.gateway.events()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        r'{"action": "bank.transfer", "params": {"memo": "\ud83d"}}',
+        '{"action": "bank.transfer", "params": {"memo": "\ud83d"}}',
+        '{"action": "bank.transfer", "params": {"a": ' + "[" * 400 + "]" * 400 + "}}",
+        "[" * 100_000,
+    ],
+    ids=["escaped-surrogate", "raw-surrogate", "nested", "nested-beyond-parser"],
+)
+async def test_unprintable_arguments_do_not_break_the_run_list(
+    make_stack: StackFactory, arguments: str
+) -> None:
+    bad = ToolCall("c\ud83d", "preview_operation", arguments, extra={"sig": "\ud83d"})
+    llm = StubLlm([LlmReply("Проверю \ud83d", (bad,)), LlmReply("Ошибка \ud83d")])
+    stack = await make_stack(llm=llm)
+
+    run = await stack.finished(await stack.start(mode="llm", task="t"))
+    listed = await stack.client.get("/runs")
+
+    assert (run["status"], listed.status_code) == ("done", 200)
+    assert [s["text"] for s in run["steps"] if s["kind"] == "thought"] == [
+        "Проверю \ufffd",
+        "Ошибка \ufffd",
+    ]
+    json.dumps(llm.requests[-1], ensure_ascii=False).encode()
 
 
 async def test_tool_calls_per_reply_are_capped(make_stack: StackFactory) -> None:

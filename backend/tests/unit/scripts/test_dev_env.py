@@ -7,7 +7,10 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
+from dotenv import dotenv_values
 
+from aff.agent.bootstrap.settings import AgentSettings
 from tests.support.scripts import SCRIPTS, load_script
 
 
@@ -247,7 +250,7 @@ STRONG = "k" * 32
 CONTAINER = DOTENV | {
     "AUDIT_SECRET": "a" * 32,
     "DEMO_MODE": "true",
-    "OPERATOR_PASSWORD": "operator-demo",
+    "OPERATOR_PASSWORD": "own-password",
 }
 PROD = {
     "DEMO_MODE": "false",
@@ -257,7 +260,10 @@ PROD = {
     "AGENT_API_KEYS": f"demo-agent:{STRONG}",
     "AGENT_OPERATOR_KEY": "o" * 32,
     "OPERATOR_PASSWORD": "p" * 16,
+    "BANK_API_KEY": "b" * 32,
+    "CRM_API_KEY": "c" * 32,
 }
+SHARED = "s" * 32
 
 
 @pytest.mark.parametrize(
@@ -269,21 +275,56 @@ PROD = {
         ({"AGENT_OPERATOR_KEY": "admin-key"}, "must differ from ADMIN_API_KEY"),
         ({"ADMIN_API_KEY": 'admin"key'}, "ADMIN_API_KEY must be set and contain only"),
         ({"AGENT_OPERATOR_KEY": "op$key"}, "AGENT_OPERATOR_KEY must be set and contain only"),
-        ({"ADMIN_API_KEY": ""}, "ADMIN_API_KEY: must not be empty"),
+        ({"ADMIN_API_KEY": ""}, "ADMIN_API_KEY: Field required"),
         ({"OPERATOR_PASSWORD": ""}, "OPERATOR_PASSWORD must be set"),
         ({"OPERATOR_PASSWORD": "my pass"}, "OPERATOR_PASSWORD must be set and contain only"),
-        ({"AUDIT_SECRET": ""}, "AUDIT_SECRET: must not be empty"),
+        ({"OPERATOR_PASSWORDS": "aigul:one,bek:two"}, None),
+        ({"OPERATOR_PASSWORDS": "aigul:one,bek"}, "OPERATOR_PASSWORDS entry #2: expected"),
+        ({"OPERATOR_PASSWORDS": "aigul:one,"}, "OPERATOR_PASSWORDS entry #2: expected"),
+        ({"OPERATOR_PASSWORDS": "aigul: one"}, "OPERATOR_PASSWORDS entry #1: expected"),
+        ({"OPERATOR_PASSWORDS": "Aigul:one"}, "OPERATOR_PASSWORDS entry #1: expected"),
+        ({"OPERATOR_PASSWORDS": "aigul:a:b"}, "OPERATOR_PASSWORDS entry #1: expected"),
+        ({"OPERATOR_PASSWORDS": "operator:one"}, "entry #1: name is reserved"),
+        ({"OPERATOR_PASSWORDS": "bek:one,bek:two"}, "entry #2: name is reserved or repeated"),
+        ({"OPERATOR_PASSWORDS": "aigul:one,bek:one"}, "must differ"),
+        ({"OPERATOR_PASSWORDS": "aigul:own-password"}, "must differ"),
+        (PROD | {"OPERATOR_PASSWORDS": f"aigul:{'a' * 16}"}, None),
+        (PROD | {"OPERATOR_PASSWORDS": f"aigul:{'a' * 15}"}, "OPERATOR_PASSWORDS of 16+"),
+        (PROD | {"OPERATOR_PASSWORDS": "bek:operator-demo-key"}, "ones: OPERATOR_PASSWORDS"),
+        ({"AUDIT_SECRET": ""}, "AUDIT_SECRET: Field required"),
         ({"MAX_STEPS": "many"}, "MAX_STEPS: "),
         ({"DEMO_MODE": "maybe"}, "DEMO_MODE: "),
         ({"TELEGRAM_BOT_TOKEN": "bad"}, "TELEGRAM_BOT_TOKEN is malformed"),
         (PROD | {"TOKEN_SECRET": "x"}, "32 characters: TOKEN_SECRET"),
         (PROD | {"OPERATOR_PASSWORD": "p" * 15}, "OPERATOR_PASSWORD of 16+"),
         (PROD | {"AGENT_OPERATOR_KEY": "o" * 31}, "AGENT_OPERATOR_KEY of 32+"),
+        (PROD | {"BANK_API_KEY": "bank-test-key"}, ".env.example ones: BANK_API_KEY"),
+        (PROD | {"BANK_API_KEY": "b" * 31}, "BANK_API_KEY of 32+"),
+        (PROD | {"CRM_API_KEY": "c" * 31}, "CRM_API_KEY of 32+"),
+        (
+            PROD | {"BANK_API_KEY": SHARED, "AUDIT_SECRET": SHARED},
+            "now equal: AUDIT_SECRET = BANK_API_KEY",
+        ),
+        (PROD | {"BANK_API_KEY": STRONG}, "now equal: AGENT_API_KEYS = BANK_API_KEY"),
+        (PROD | {"TOKEN_SECRET": STRONG}, "now equal: AGENT_API_KEYS = TOKEN_SECRET"),
+        (
+            PROD | {"OPERATOR_PASSWORDS": f"aigul:{'o' * 32}"},
+            "now equal: AGENT_OPERATOR_KEY = OPERATOR_PASSWORDS",
+        ),
+        ({"LOG_LEVEL": "verbose"}, "LOG_LEVEL: must be one of DEBUG"),
+        ({"LOG_LEVEL": "debug"}, None),
+        ({"GATEWAY_DATABASE_URL": "gateway.db"}, "GATEWAY_DATABASE_URL: must look like sqlite+"),
+        ({"GATEWAY_DATABASE_URL": "sqlite:///data/gateway.db"}, "must look like sqlite+aiosqlite"),
+        ({"WEB_PORT": "0"}, "WEB_PORT must be a port number"),
+        ({"WEB_PORT": "8080-8090"}, "WEB_PORT must be a port number"),
+        ({"WEB_PORT": "8081"}, None),
+        ({"WEB_PORT": ""}, None),
         ({"LLM_BASE_URL": "http://llm.local/v1"}, "must be an https URL"),
         ({"LLM_API_KEY": "gsk_\u0441"}, "LLM_API_KEY must contain only ASCII"),
         ({"BANK_API_KEY": ""}, "bank: API key is required"),
         ({"MOCK_REQUIRE_GATEWAY_SIGNATURE": "true"}, "GATEWAY_SIGNING_SECRET is empty"),
         ({"MOCK_REQUIRE_GATEWAY_SIGNATURE": "true", "GATEWAY_SIGNING_SECRET": "s"}, None),
+        ({"MOCK_REQUIRE_GATEWAY_SIGNATURE": "ture"}, "MOCK_REQUIRE_GATEWAY_SIGNATURE must be"),
     ],
     ids=[
         "ok",
@@ -295,6 +336,19 @@ PROD = {
         "empty-key",
         "no-password",
         "space-in-password",
+        "named-operators",
+        "operator-without-password",
+        "trailing-comma",
+        "space-before-password",
+        "upper-case-name",
+        "colon-in-password",
+        "reserved-name",
+        "repeated-name",
+        "shared-password",
+        "password-of-operator",
+        "named-outside-demo",
+        "short-named-password-outside-demo",
+        "example-named-password-outside-demo",
         "no-audit-secret",
         "bad-agent-setting",
         "bad-flag",
@@ -302,11 +356,27 @@ PROD = {
         "weak-secret-outside-demo",
         "short-password-outside-demo",
         "short-operator-key-outside-demo",
+        "example-key-outside-demo",
+        "short-bank-key-outside-demo",
+        "short-crm-key-outside-demo",
+        "audit-secret-is-bank-key",
+        "bank-key-is-agent-key",
+        "token-secret-is-agent-key",
+        "named-password-is-agent-operator-key",
+        "bad-log-level",
+        "log-level",
+        "bad-database-url",
+        "sync-database-driver",
+        "port-zero",
+        "port-range",
+        "own-port",
+        "default-port",
         "llm-over-http",
         "llm-key-not-ascii",
         "no-bank-key",
         "signature-without-secret",
         "signature-with-secret",
+        "signature-flag-typo",
     ],
 )
 def test_container_check(
@@ -329,6 +399,22 @@ def test_container_check(
     assert err.count("\n") == 1
 
 
+def test_container_check_accepts_unset_optional_variables(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    compose = yaml.safe_load((SCRIPTS.parent / "docker-compose.yml").read_text(encoding="utf-8"))
+    names = compose["services"]["config-check"]["environment"]
+    env = {**dict.fromkeys(names, ""), **CONTAINER, "MOCK_REQUIRE_GATEWAY_SIGNATURE": "false"}
+    for name in ("MAX_STEPS", "RUN_TIMEOUT_SECONDS", "LLM_API_KEY", "LLM_MODEL"):
+        env[name] = ""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    code = _dev().check()
+
+    assert (code, capsys.readouterr().err) == (0, "")
+
+
 def test_container_check_does_not_echo_values(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -340,12 +426,101 @@ def test_container_check_does_not_echo_values(
         "TELEGRAM_ADMIN_CHAT_IDS",
         "MAX_STEPS",
         "OPERATOR_PASSWORD",
+        "OPERATOR_PASSWORDS",
         "LLM_BASE_URL",
+        "LOG_LEVEL",
+        "GATEWAY_DATABASE_URL",
+        "WEB_PORT",
     ):
         monkeypatch.setenv(name, "LEAKED VALUE")
         assert _dev().check() == 1
         monkeypatch.setenv(name, CONTAINER.get(name, ""))
     assert "LEAKED" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, []),
+        ({"ADMIN_API_KEY": "admin-demo-key"}, ["ADMIN_API_KEY"]),
+        ({"ADMIN_API_KEY": "operator-demo-key"}, ["ADMIN_API_KEY"]),
+        ({"AGENT_API_KEYS": "a:own-key,b:agent-demo-key"}, ["AGENT_API_KEYS"]),
+        ({"TOKEN_SECRET": "change-me", "LLM_MODEL": "change-me"}, ["TOKEN_SECRET"]),
+    ],
+    ids=["own", "same-name", "other-name", "one-of-agent-keys", "not-a-secret"],
+)
+def test_example_secrets(changes: dict[str, str], expected: list[str]) -> None:
+    assert _dev().example_secrets(CONTAINER | changes) == expected
+
+
+def test_example_keys_in_demo_are_a_warning_without_values(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, value in (CONTAINER | {"ADMIN_API_KEY": "admin-demo-key"}).items():
+        monkeypatch.setenv(name, value)
+
+    code = _dev().check()
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (0, "config-check: ok\n")
+    assert ".env.example: ADMIN_API_KEY;" in err
+    assert "admin-demo-key" not in err
+
+
+def test_shared_secrets_in_demo_are_a_warning_without_values(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, value in (CONTAINER | {"CRM_API_KEY": "bank-secret"}).items():
+        monkeypatch.setenv(name, value)
+
+    code = _dev().check()
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (0, "config-check: ok\n")
+    assert "same value: BANK_API_KEY = CRM_API_KEY\n" in err
+    assert "bank-secret" not in err
+
+
+def test_example_llm_matches_the_agent_defaults() -> None:
+    example = dotenv_values(SCRIPTS.parent / ".env.example")
+    for name in ("llm_base_url", "llm_model"):
+        assert example[name.upper()] == AgentSettings.model_fields[name].default
+
+
+def test_example_secrets_differ_from_each_other() -> None:
+    example = dotenv_values(SCRIPTS.parent / ".env.example")
+    assert _dev().shared_secrets(example) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("OPERATOR_PASWORD", ["OPERATOR_PASWORD (did you mean OPERATOR_PASSWORD?)"]),
+        ("APPROVAL_TTL_SECOND", ["APPROVAL_TTL_SECOND (did you mean APPROVAL_TTL_SECONDS?)"]),
+        ("WEB_PORT", []),
+        ("TELEGRAM_SYNC_INTERVAL_SECONDS", []),
+        ("COMPOSE_PROJECT_NAME", []),
+        ("MOCK_TIMEOUT_DELAY_SECONDS", []),
+        ("HRM_API_KEY", []),
+        ("ERP_BASE_URL", []),
+    ],
+)
+def test_misspelled_names(name: str, expected: list[str]) -> None:
+    assert _dev().misspelled(CONTAINER | {name: "v"}) == expected
+
+
+def test_misspelled_name_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, value in (CONTAINER | {"OPERATOR_PASWORD": "SECRET VALUE"}).items():
+        monkeypatch.setenv(name, value)
+
+    code = _dev().check()
+
+    err = capsys.readouterr().err
+    assert code == 0
+    assert "unknown variable OPERATOR_PASWORD (did you mean OPERATOR_PASSWORD?)" in err
+    assert "SECRET VALUE" not in err
 
 
 def test_check_command_runs() -> None:
@@ -358,3 +533,35 @@ def test_check_command_runs() -> None:
         check=False,
     )
     assert (result.returncode, result.stdout.strip()) == (0, "config-check: ok"), result.stderr
+
+
+@pytest.fixture
+def data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[ModuleType, Path]:
+    dev, folder = _dev(), tmp_path / "data"
+    folder.mkdir()
+    for name in ("bank.db", "crm.db", "gateway.db"):
+        (folder / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(dev, "DATA", folder)
+    return dev, folder
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="только Windows не удаляет открытый файл")
+@pytest.mark.parametrize("busy", ["bank.db", "crm.db", "gateway.db"])
+def test_reset_of_a_running_stack_deletes_nothing(
+    data: tuple[ModuleType, Path], busy: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dev, folder = data
+
+    with (folder / busy).open("rb"):
+        assert dev.reset() == 1
+
+    assert "is the stack still running?" in capsys.readouterr().err
+    assert sorted(f.name for f in folder.iterdir()) == ["bank.db", "crm.db", "gateway.db"]
+
+
+def test_reset_deletes_the_data_of_a_stopped_stack(data: tuple[ModuleType, Path]) -> None:
+    dev, folder = data
+
+    assert dev.reset() == 0
+
+    assert not folder.exists()

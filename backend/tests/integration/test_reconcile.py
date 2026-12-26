@@ -8,15 +8,19 @@ import pytest
 from aff.gateway.application import retry as retry_module
 from aff.gateway.application.dto import AgentContext, ExecuteCommand
 from aff.gateway.application.intents.execute import ExecuteIntent
+from aff.gateway.application.isolation import FIRST_RETRY
+from aff.gateway.application.operations.outcome import apply_outcome
 from aff.gateway.application.operations.rollback import RollbackOperation
 from aff.gateway.domain.connectors import CompensationResult, ExecutionOutcome, ExecutionResult
 from aff.gateway.domain.entities.operation import Operation
+from aff.gateway.domain.ports.repositories import OperationFilter
 from tests.integration.conftest import TRANSFER, Gateway
 from tests.integration.test_permissions import approved_transfer, balance, error_code
 from tests.integration.test_rollback import (
     customer_tier,
     daily_limit,
     executed_transfer,
+    freeze,
     lowered_limit,
     rollback,
     upgraded_customer,
@@ -24,6 +28,8 @@ from tests.integration.test_rollback import (
 from tests.support.mocks import API_KEYS
 
 AMOUNT = Decimal(TRANSFER["amount"])
+SMALL = {**TRANSFER, "amount": "100.00"}
+LATE_SUCCESS = "Операция исполнена, хотя уже считалась закрытой: проверьте, не повторена ли она"
 WINDOW_CLOSED = "Исход операции не подтверждён, автоматическая сверка остановлена"
 
 
@@ -70,6 +76,10 @@ async def unknown_events(gateway: Gateway, intent_id: str) -> list[dict[str, Any
         for r in await gateway.audit()
         if r.event.intent_id == intent_id and r.event.event == "operation_unknown"
     ]
+
+
+async def last_event(gateway: Gateway, intent_id: str) -> dict[str, Any]:
+    return [dict(r.event.data) for r in await gateway.audit() if r.event.intent_id == intent_id][-1]
 
 
 async def reasons(gateway: Gateway, intent_id: str) -> list[object]:
@@ -122,6 +132,7 @@ async def test_unreachable_target_keeps_operation_unknown(gateway: Gateway) -> N
     assert attempt == {"reason": "reconcile_inconclusive", "error": "connector_unavailable"}
 
     gateway.plugs["bank"].connected = True
+    gateway.clock.advance(FIRST_RETRY.total_seconds())
     assert await gateway.container.reconcile_operations() == 1
     assert (await operation_of(gateway, operation["id"])).status == "executed"
 
@@ -138,6 +149,7 @@ async def test_gateway_refusal_on_replay_is_not_a_failure(gateway: Gateway) -> N
     assert (await operation_of(gateway, operation["id"])).status == "unknown"
 
     gateway.bank.reconfigure(api_key=API_KEYS["bank"])
+    gateway.clock.advance(FIRST_RETRY.total_seconds())
     assert await gateway.container.reconcile_operations() == 1
     assert (await operation_of(gateway, operation["id"])).status == "executed"
     assert await source_balance(gateway) == source - AMOUNT
@@ -183,6 +195,140 @@ async def test_tightened_policy_blocks_replay(gateway: Gateway) -> None:
     assert len(gateway.notifier.alerts) == 1
 
 
+async def test_loosened_policy_resumes_the_replay(gateway: Gateway) -> None:
+    source = await source_balance(gateway)
+    operation = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    original = gateway.policies_path.read_text(encoding="utf-8")
+    await freeze(gateway, "bank.transfer")
+    assert await gateway.container.reconcile_operations() == 0
+
+    gateway.policies_path.write_text(original, encoding="utf-8")
+    assert (await gateway.operator.post("/admin/policies/reload")).status_code == 200
+
+    assert await gateway.container.reconcile_operations() == 1
+    assert (await operation_of(gateway, operation["id"])).status == "executed"
+    assert await source_balance(gateway) == source - AMOUNT
+
+
+async def test_blocked_operation_does_not_take_a_replay_slot(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    preview = (await gateway.preview("bank.transfer", SMALL)).json()
+    await gateway.chaos(gateway.bank, "error_500")
+    reply = await gateway.execute(preview["intent"]["id"], preview["token"], "bank.transfer", SMALL)
+    allowed = reply.json()["operation"]
+    await gateway.chaos(gateway.bank, "none")
+    await freeze(gateway, "bank.transfer", "conditions: [{field: amount, op: gte, value: 250}]")
+    monkeypatch.setattr(gateway.container.reconcile_operations, "_replay_batch", 1)
+
+    assert await gateway.container.reconcile_operations() == 1
+
+    assert (await operation_of(gateway, blocked["id"])).status == "unknown"
+    assert (await operation_of(gateway, allowed["id"])).status == "executed"
+
+
+async def test_revoke_during_the_pass_stops_the_replay(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await source_balance(gateway)
+    first = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    second = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    reconcile = gateway.container.reconcile_operations
+    replay = reconcile._replay
+
+    async def revoked_meanwhile(operation: Operation, intent: Any) -> ExecutionResult:
+        revoked = await gateway.operator.post(f"/admin/intents/{second['intent_id']}/revoke")
+        assert revoked.status_code == 200, revoked.text
+        return await replay(operation, intent)
+
+    monkeypatch.setattr(reconcile, "_replay", revoked_meanwhile)
+
+    assert await reconcile() == 1
+
+    assert (await operation_of(gateway, first["id"])).status == "executed"
+    assert (await operation_of(gateway, second["id"])).status == "unknown"
+    assert await source_balance(gateway) == source - AMOUNT
+
+
+async def test_window_counts_from_the_approval(gateway: Gateway) -> None:
+    params = {**TRANSFER, "amount": "2000.00"}
+    intent_id = (await gateway.preview("bank.transfer", params)).json()["intent"]["id"]
+    gateway.clock.advance(gateway.container.settings.approval_ttl_seconds - 1)
+    assert (await gateway.operator.post(f"/admin/intents/{intent_id}/approve")).is_success
+    token = (await gateway.client.get(f"/v1/intents/{intent_id}")).json()["token"]
+    await gateway.chaos(gateway.bank, "error_500")
+    unknown = await gateway.execute(intent_id, token, "bank.transfer", params)
+    await gateway.chaos(gateway.bank, "none")
+    gateway.clock.advance(60)
+
+    assert await gateway.container.reconcile_operations() == 1
+
+    operation = await operation_of(gateway, unknown.json()["operation"]["id"])
+    assert operation.status == "executed"
+
+
+async def test_operation_of_a_missing_connector_waits_silently(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    before = await gateway.events()
+    monkeypatch.setattr(gateway.container.registry, "find_action", lambda _: None)
+
+    assert await gateway.container.reconcile_operations() == 0
+    assert await gateway.events() == before
+
+    monkeypatch.undo()
+    assert await gateway.container.reconcile_operations() == 1
+    assert (await operation_of(gateway, operation["id"])).status == "executed"
+
+
+async def test_inconclusive_replay_does_not_touch_a_recorded_outcome(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+
+    async def overtaken(*_: object) -> ExecutionResult:
+        manual = await gateway.operator.post(f"/admin/operations/{operation['id']}/reconcile")
+        assert manual.json()["operation"]["status"] == "executed"
+        return ExecutionResult(ExecutionOutcome.UNKNOWN, error="upstream_indeterminate")
+
+    monkeypatch.setattr(gateway.container.reconcile_operations, "_replay", overtaken)
+
+    assert await gateway.container.reconcile_operations() == 0
+
+    assert (await gateway.events(operation["intent_id"]))[-1] == "operation_executed"
+    assert (await operation_of(gateway, operation["id"])).reconcile.attempts == 0
+
+
+async def test_window_does_not_close_over_a_recorded_outcome(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    gateway.clock.advance(past_window(gateway))
+    reconcile = gateway.container.reconcile_operations
+    close = reconcile._close
+
+    async def overtaken(stale: Operation, intent: Any) -> None:
+        manual = await gateway.operator.post(f"/admin/operations/{stale.id}/reconcile")
+        assert manual.json()["operation"]["status"] == "executed"
+        await close(stale, intent)
+
+    monkeypatch.setattr(reconcile, "_close", overtaken)
+
+    await reconcile()
+
+    assert (await gateway.events(operation["intent_id"]))[-1] == "operation_executed"
+    assert gateway.notifier.alerts == []
+
+
 async def test_revoke_stops_replays_but_not_operator(gateway: Gateway) -> None:
     source = await source_balance(gateway)
     operation = await unknown_transfer(gateway)
@@ -197,7 +343,7 @@ async def test_revoke_stops_replays_but_not_operator(gateway: Gateway) -> None:
     gateway.clock.advance(past_window(gateway))
     assert await gateway.container.reconcile_operations() == 0
     assert await source_balance(gateway) == source
-    # Остановка снимает повторы, но не вопрос: исход всё ещё не подтверждён.
+    # Остановка снимает повторы, но исход остаётся неподтверждённым.
     assert gateway.notifier.alerts == [WINDOW_CLOSED]
     assert await reasons(gateway, operation["intent_id"]) == [
         None,
@@ -207,6 +353,17 @@ async def test_revoke_stops_replays_but_not_operator(gateway: Gateway) -> None:
 
     manual = await gateway.operator.post(f"/admin/operations/{operation['id']}/reconcile")
     assert manual.json()["operation"]["status"] == "executed"
+
+
+async def test_second_revoke_of_an_unknown_operation_changes_nothing(gateway: Gateway) -> None:
+    operation = await unknown_transfer(gateway)
+    url = f"/admin/intents/{operation['intent_id']}/revoke"
+
+    first, second = [await gateway.operator.post(url) for _ in range(2)]
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json() == second.json()
+    assert await reasons(gateway, operation["intent_id"]) == [None, "reconcile_stopped"]
 
 
 async def test_stuck_executing_becomes_unknown_then_reconciled(
@@ -259,7 +416,10 @@ async def test_window_closes_with_one_alert_then_operator_reconciles(gateway: Ga
     executed = [r for r in await gateway.audit() if r.event.event == "operation_executed"]
     assert executed[-1].event.actor == "web:admin"
     assert executed[-1].event.data["by"] == "web:admin"
+    assert executed[-1].event.data["after"] == "window_closed"
     assert executed[-1].event.request_id == response.headers["X-Request-Id"]
+    # Новой тревоги нет: исход видит в ответе тот, кто запустил сверку.
+    assert gateway.notifier.alerts == [WINDOW_CLOSED]
 
 
 async def test_inconclusive_manual_reconcile_is_accepted(gateway: Gateway) -> None:
@@ -459,6 +619,65 @@ async def test_rollback_success_recorded_after_reconcile_marked_it_failed(
     assert events[-2:] == ["rollback_failed", "rollback_completed"]
 
 
+async def test_result_of_an_overtaken_rollback_changes_nothing(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await source_balance(gateway)
+    operation = await executed_transfer(gateway)
+    service = gateway.container.rollback_operation
+    compensate = RollbackOperation._compensate
+
+    async def slow(_: Any) -> CompensationResult:
+        gateway.clock.advance(past_stuck(gateway))
+        assert await gateway.container.reconcile_operations() == 1
+        monkeypatch.setattr(service, "_compensate", compensate)
+        repeated = await gateway.operator.post(f"/admin/operations/{operation['id']}/rollback")
+        assert repeated.status_code == 200, repeated.text
+        return CompensationResult(succeeded=False, error="already_reversed")
+
+    monkeypatch.setattr(retry_module, "FINISH_DELAYS", ())
+    monkeypatch.setattr(service, "_compensate", slow)
+
+    response = await rollback(gateway, operation["id"])
+
+    assert response.status_code == 200, response.text
+    assert response.json()["operation"]["status"] == "rolled_back"
+    assert (await gateway.events(operation["intent_id"]))[-1] == "rollback_completed"
+    assert await source_balance(gateway) == source
+
+
+async def test_restarted_rollback_is_not_taken_for_an_interrupted_one(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation_id = (await executed_transfer(gateway))["id"]
+    async with gateway.container.uow() as uow:
+        stuck = await uow.operations.get_for_update(operation_id)
+        assert stuck is not None
+        stuck.start_rollback(gateway.clock.now())
+        await uow.operations.save(stuck)
+        await uow.commit()
+    gateway.clock.advance(past_stuck(gateway))
+    reconcile = gateway.container.reconcile_operations
+    candidates = reconcile._candidates
+
+    async def restarted_meanwhile(flt: OperationFilter, limit: int | None = None) -> list[str]:
+        found = await candidates(flt, limit)
+        if operation_id in found:
+            async with gateway.container.uow() as uow:
+                current = await uow.operations.get_for_update(operation_id)
+                assert current is not None
+                current.mark_rollback_failed(gateway.clock.now(), {})
+                current.start_rollback(gateway.clock.now())
+                await uow.operations.save(current)
+                await uow.commit()
+        return found
+
+    monkeypatch.setattr(reconcile, "_candidates", restarted_meanwhile)
+
+    assert await reconcile() == 0
+    assert (await operation_of(gateway, operation_id)).status == "rolling_back"
+
+
 async def test_rollback_failure_after_reconcile_is_written_once(
     gateway: Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -531,7 +750,7 @@ async def test_target_rejection_is_kept_while_reconcile_waits(
     assert await source_balance(gateway) == source
 
 
-async def test_replay_that_executed_a_failed_operation_raises_alert(
+async def test_replay_that_executed_a_failed_operation_is_recorded_with_alert(
     gateway: Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = await source_balance(gateway)
@@ -546,21 +765,110 @@ async def test_replay_that_executed_a_failed_operation_raises_alert(
         async with gateway.container.uow() as uow:
             current = await uow.operations.get_for_update(stale.id)
             assert current is not None
-            current.mark_failed(gateway.clock.now(), {"error": "insufficient_funds"})
+            rejected = ExecutionResult(ExecutionOutcome.FAILED, error="insufficient_funds")
+            apply_outcome(intent, current, rejected, gateway.clock.now())
             await uow.operations.save(current)
+            await uow.intents.save(intent)
             await uow.commit()
         return result
 
     monkeypatch.setattr(reconcile, "_replay", overtaken)
 
-    assert await reconcile() == 0
+    assert await reconcile() == 1
 
     assert await source_balance(gateway) == source - AMOUNT
-    assert (await operation_of(gateway, operation["id"])).status == "failed"
-    assert gateway.notifier.alerts == [
-        "Повтор исполнил операцию, записанную как отказ: нужна ручная проверка"
-    ]
-    assert (await reasons(gateway, operation["intent_id"]))[-1] == "replay_succeeded_after_failure"
+    assert (await operation_of(gateway, operation["id"])).status == "executed"
+    assert gateway.notifier.alerts == [LATE_SUCCESS]
+    assert (await last_event(gateway, operation["intent_id"]))["after"] == "failed"
+    assert (await rollback(gateway, operation["id"])).status_code == 200
+    assert await source_balance(gateway) == source
+
+
+async def test_answer_after_recorded_failure_is_recorded_with_alert(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await source_balance(gateway)
+    intent_id, token = await approved_transfer(gateway)
+    call = ExecuteIntent._call_connector
+    reconcile = gateway.container.reconcile_operations
+
+    async def rejected(*_: object) -> ExecutionResult:
+        return ExecutionResult(ExecutionOutcome.FAILED, error="limit_exceeded")
+
+    async def slow(authorized: Any) -> ExecutionResult:
+        result = await call(authorized)
+        gateway.clock.advance(past_stuck(gateway))
+        assert await reconcile() == 2
+        return result
+
+    monkeypatch.setattr(reconcile, "_replay", rejected)
+    monkeypatch.setattr(gateway.container.execute_intent, "_call_connector", slow)
+
+    response = await gateway.execute(intent_id, token, "bank.transfer", TRANSFER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["operation"]["status"] == "executed"
+    assert await source_balance(gateway) == source - AMOUNT
+    assert (await gateway.events(intent_id))[-2:] == ["operation_failed", "operation_executed"]
+    assert (await last_event(gateway, intent_id))["reason"] == "late_success"
+    intent = (await gateway.operator.get(f"/admin/intents/{intent_id}")).json()["intent"]
+    assert intent["status"] == "executed"
+    assert gateway.notifier.alerts == [LATE_SUCCESS]
+
+
+async def test_success_after_operator_stopped_the_operation_raises_alert(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent_id, token = await approved_transfer(gateway)
+    call = ExecuteIntent._call_connector
+
+    async def overtaken(authorized: Any) -> ExecutionResult:
+        revoked = await gateway.operator.post(f"/admin/intents/{intent_id}/revoke")
+        assert revoked.status_code == 200, revoked.text
+        return await call(authorized)
+
+    monkeypatch.setattr(gateway.container.execute_intent, "_call_connector", overtaken)
+
+    assert (await gateway.execute(intent_id, token, "bank.transfer", TRANSFER)).status_code == 200
+
+    assert (await last_event(gateway, intent_id))["after"] == "stopped"
+    assert gateway.notifier.alerts == [LATE_SUCCESS]
+
+
+async def test_replays_of_unreachable_target_slow_down(gateway: Gateway) -> None:
+    operation = await unknown_transfer(gateway)
+    gateway.plugs["bank"].connected = False
+    seconds = int(gateway.container.settings.reconcile_max_age_seconds)
+    attempts = []
+
+    for second in range(0, seconds, 10):
+        before = len(await unknown_events(gateway, operation["intent_id"]))
+        await gateway.container.reconcile_operations()
+        if len(await unknown_events(gateway, operation["intent_id"])) > before:
+            attempts.append(second)
+        gateway.clock.advance(10)
+
+    assert attempts == [0, 10, 30, 70, 150, 270, 390, 510]
+    state = (await operation_of(gateway, operation["id"])).reconcile
+    assert state.attempts == len(attempts)
+
+
+async def test_closed_operations_do_not_hide_older_ones(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await unknown_transfer(gateway)
+    await gateway.chaos(gateway.bank, "none")
+    second = await unknown_transfer(gateway)
+    gateway.clock.advance(past_window(gateway))
+    monkeypatch.setattr(gateway.container.reconcile_operations, "_batch", 1)
+
+    for _ in range(2):
+        await gateway.container.reconcile_operations()
+
+    for operation in (first, second):
+        state = (await operation_of(gateway, operation["id"])).reconcile
+        assert state.closed_at is not None
+    assert gateway.notifier.alerts == [WINDOW_CLOSED, WINDOW_CLOSED]
 
 
 async def test_replays_continue_past_the_first_page(
@@ -594,7 +902,7 @@ async def test_stuck_execution_after_long_downtime_is_not_replayed(
         )
     monkeypatch.undo()
     source = await source_balance(gateway)
-    # Шлюз лежал дольше окна: unknown появится только сейчас, а одобрение старое.
+    # Шлюз стоял дольше окна: unknown появится только сейчас, а окно идёт от одобрения.
     gateway.clock.advance(past_window(gateway))
 
     assert await gateway.container.reconcile_operations() == 1

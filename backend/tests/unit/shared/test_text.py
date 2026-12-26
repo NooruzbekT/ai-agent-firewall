@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from aff.shared.text import visible_line, visible_text
+from aff.shared.text import valid_unicode, visible_line, visible_text
 
 
 @pytest.mark.parametrize("ch", ["\x01", "\u202e", "\u200b", "\u2028", "\u034f", "\u3164", "\u2800"])
@@ -23,3 +23,16 @@ def test_free_text_folds_line_breaks_into_spaces() -> None:
 def test_free_text_still_rejects_bidi() -> None:
     with pytest.raises(ValueError, match="invisible"):
         visible_line("ok\n\u202eparams:")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a\ud83d", "a\ufffd"),
+        ("\ude00b", "\ufffdb"),
+        ("\ud83d\ude00", "\U0001f600"),
+        ("Счёт", "Счёт"),
+    ],
+)
+def test_lone_surrogates_are_replaced(value: str, expected: str) -> None:
+    assert valid_unicode(value) == expected

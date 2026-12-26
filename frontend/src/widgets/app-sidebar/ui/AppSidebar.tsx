@@ -11,9 +11,9 @@ import {
 import type { ComponentType } from "react";
 import { NavLink } from "react-router";
 import { runQueries } from "@/entities/agent-run";
-import { summaryQueries } from "@/entities/summary";
+import { summaryQueries, useGatewayAnswers, useSystemStates } from "@/entities/summary";
 import { routes } from "@/shared/config";
-import { StatusDot, type Tone } from "@/shared/ui";
+import { StatusDot } from "@/shared/ui";
 import styles from "./AppSidebar.module.css";
 import { Mark } from "./Mark";
 
@@ -33,40 +33,43 @@ const NAV: {
   { to: routes.connectors, label: "Коннекторы", icon: Plug },
 ];
 
-function Service({ label, tone, state }: { label: string; tone: Tone; state: string }) {
+function Service({ label, state, failed }: { label: string; state: string; failed: boolean }) {
   return (
     <div className={styles.service}>
-      <StatusDot tone={tone} />
-      <span>{label}</span>
-      <span className={styles.serviceState}>{state}</span>
+      <dt>{label}</dt>
+      <dd>
+        {failed && <StatusDot tone="deny" />}
+        {state}
+      </dd>
     </div>
   );
 }
 
+function agentState(health: { isPending: boolean; isError: boolean; data?: { llm: boolean } }) {
+  if (health.isPending) return "подключаемся";
+  if (health.isError || !health.data) return "не отвечает";
+  return health.data.llm ? "модель готова" : "без модели";
+}
+
+const SYSTEMS = [
+  { connector: "bank", label: "Банк" },
+  { connector: "crm", label: "CRM" },
+];
+
 export function AppSidebar() {
   const summary = useQuery(summaryQueries.summary());
+  const answers = useGatewayAnswers();
+  const stateOf = useSystemStates();
   const health = useQuery(runQueries.health());
   const pending = summary.data?.counters.intents.pending_approval ?? 0;
-  const resource = (connector: string) =>
-    summary.data?.resources.find((r) => r.connector === connector);
-
-  const gatewayUp = summary.isSuccess && !summary.isError;
-  const connecting = summary.isPending;
-  const systems = (["bank", "crm"] as const).map((name) => {
-    const r = resource(name);
-    const ok = gatewayUp && r !== undefined && r.error === null;
-    return { name, ok, known: gatewayUp && r !== undefined };
-  });
 
   return (
     <aside className={styles.sidebar} aria-label="Навигация">
       <NavLink to={routes.overview} className={styles.brand} viewTransition>
-        <span className={styles.mark}>
-          <Mark />
-        </span>
+        <Mark />
         <span className={styles.brandText}>
           <span className={styles.name}>Agent Firewall</span>
-          <span className={styles.sub}>шлюз действий агента</span>
+          <span className={styles.sub}>шлюз действий</span>
         </span>
       </NavLink>
       <nav className={styles.nav}>
@@ -75,54 +78,27 @@ export function AppSidebar() {
             <Icon size={17} />
             {label}
             {showPending && pending > 0 && (
-              <span
-                key={pending}
-                className={styles.count}
-                data-fresh="true"
-                aria-label={`ждут решения: ${pending}`}
-              >
+              <span className={styles.count} aria-label={`ждут решения: ${pending}`}>
                 {pending}
               </span>
             )}
           </NavLink>
         ))}
       </nav>
-      <div className={styles.footer} aria-label="Сервисы">
+      <dl className={styles.footer} aria-label="Сервисы">
         <Service
           label="Шлюз"
-          tone={connecting ? "neutral" : gatewayUp ? "allow" : "deny"}
-          state={connecting ? "подключение" : gatewayUp ? "работает" : "нет связи"}
-        />
-        <Service
-          label="Агент"
-          tone={
-            health.isPending
-              ? "neutral"
-              : health.isSuccess
-                ? health.data.llm
-                  ? "allow"
-                  : "approval"
-                : "deny"
-          }
           state={
-            health.isPending
-              ? "подключение"
-              : health.isSuccess
-                ? health.data.llm
-                  ? "LLM готова"
-                  : "без LLM"
-                : "нет связи"
+            summary.isError ? "не отвечает" : summary.data || answers ? "работает" : "подключаемся"
           }
+          failed={summary.isError}
         />
-        {systems.map((s) => (
-          <Service
-            key={s.name}
-            label={s.name === "bank" ? "Банк" : "CRM"}
-            tone={s.known ? (s.ok ? "allow" : "deny") : "neutral"}
-            state={s.known ? (s.ok ? "доступен" : "сбой") : "—"}
-          />
-        ))}
-      </div>
+        <Service label="Агент" state={agentState(health)} failed={health.isError} />
+        {SYSTEMS.map(({ connector, label }) => {
+          const { text, failed } = stateOf(connector);
+          return <Service key={connector} label={label} state={text} failed={failed} />;
+        })}
+      </dl>
     </aside>
   );
 }

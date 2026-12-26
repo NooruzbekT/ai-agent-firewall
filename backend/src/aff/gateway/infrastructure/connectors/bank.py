@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from aff.gateway.domain.connectors import (
@@ -22,7 +21,9 @@ from aff.gateway.infrastructure.connectors.common import (
     UnsafePathValueError,
     as_object,
     check_health,
+    decimal_of,
     path_segment,
+    same_amount,
     send_compensation,
     send_write,
     state_or_empty,
@@ -52,13 +53,6 @@ def _str(params: JsonObject, key: str) -> str:
     if not isinstance(value, str):
         raise UpstreamError(f"parameter {key!r} must be a string")
     return value
-
-
-def _same_amount(current: JsonValue, written: JsonValue) -> bool:
-    try:
-        return Decimal(str(current)) == Decimal(str(written))
-    except (InvalidOperation, ValueError):
-        return False
 
 
 class BankConnector:
@@ -173,7 +167,7 @@ class BankConnector:
             data = execution.compensation_data
             current = as_object(state.get(_str(params, "account"))).get("daily_limit")
             if not any(
-                _same_amount(current, data.get(k)) for k in ("written_limit", "previous_limit")
+                same_amount(current, data.get(k)) for k in ("written_limit", "previous_limit")
             ):
                 return CompensationResult(succeeded=False, before=state, error=STATE_CHANGED)
             before = state
@@ -191,12 +185,9 @@ class BankConnector:
         if spec.name.action != "set_daily_limit":
             return params
         previous = execution.compensation_data.get("previous_limit")
-        try:
-            limit: JsonValue = Decimal(str(previous))
-        except InvalidOperation:
-            # Нечисловое значение политика не вычислит и запретит: fail closed.
-            limit = previous
-        return {**params, "limit": limit}
+        limit = decimal_of(previous)
+        # Нечисловое значение политика не вычислит и запретит: fail closed.
+        return {**params, "limit": previous if limit is None else limit}
 
     async def health(self) -> bool:
         return await check_health(self._client)

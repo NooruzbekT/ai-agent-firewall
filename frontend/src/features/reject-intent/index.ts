@@ -1,2 +1,1 @@
-export { useRejectIntent } from "./api/useRejectIntent";
-export { RejectIntentButton } from "./ui/RejectIntentButton";
+export { RejectDialog } from "./ui/RejectDialog";

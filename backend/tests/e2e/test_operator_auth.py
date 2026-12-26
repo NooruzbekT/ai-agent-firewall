@@ -26,7 +26,7 @@ async def test_every_agent_route_needs_operator_key(stack: Stack, key: str | Non
         stack.client.headers["X-Operator-Key"] = key
     routes = _routes()
 
-    assert len(routes) == 5
+    assert len(routes) == 6
     for method, path in routes:
         response = await stack.client.request(method, path, json={"mode": "bogus"})
         assert response.status_code == 401, (method, path)

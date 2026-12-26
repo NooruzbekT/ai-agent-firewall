@@ -38,13 +38,7 @@ router = APIRouter(
     prefix="/v1",
     tags=["agent"],
     responses={
-        401: {"model": ErrorView},
-        403: {"model": ErrorView},
-        404: {"model": ErrorView},
-        409: {"model": ErrorView},
-        422: {"model": ErrorView},
-        429: {"model": ErrorView},
-        502: {"model": ErrorView},
+        code: {"model": ErrorView} for code in (400, 401, 403, 404, 409, 413, 422, 429, 502, 503)
     },
 )
 

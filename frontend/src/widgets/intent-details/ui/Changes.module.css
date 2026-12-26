@@ -1,0 +1,15 @@
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.irreversible {
+  color: var(--deny-ink);
+  font-weight: 600;
+}

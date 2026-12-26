@@ -1,2 +1,2 @@
-export { useApproveIntent } from "./api/useApproveIntent";
-export { ApproveIntentButton } from "./ui/ApproveIntentButton";
+export { ApproveDialog } from "./ui/ApproveDialog";
+export { TaintWarning } from "./ui/TaintWarning";

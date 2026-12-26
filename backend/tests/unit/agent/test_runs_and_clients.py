@@ -8,18 +8,27 @@ from datetime import UTC, datetime
 import httpx2
 import pytest
 
+from aff.agent.application import run_service
 from aff.agent.application.run_service import RunService
 from aff.agent.application.scenarios import Scenario, ScenarioContext
 from aff.agent.application.tool_runtime import ToolRuntime
 from aff.agent.domain.errors import LlmNotConfiguredError, TooManyRunsError
-from aff.agent.domain.ports import GatewayUnavailableError, LlmError, LlmReply, ProbeResult
+from aff.agent.domain.ports import (
+    GatewayReply,
+    GatewayUnavailableError,
+    LlmError,
+    LlmReply,
+    ProbeResult,
+    ToolCall,
+)
 from aff.agent.domain.run import Run, RunMode, RunStatus
+from aff.agent.domain.tools import ToolName
 from aff.agent.infrastructure.gateway_client import HttpGatewayClient
 from aff.agent.infrastructure.llm_client import OpenAiCompatibleLlm
 from aff.agent.infrastructure.memory_run_repository import MemoryRunRepository
 from aff.agent.infrastructure.memory_token_vault import MemoryTokenVault
 from aff.shared.jsontypes import JsonObject
-from tests.fakes.llm import StubLlm
+from tests.fakes.llm import StubLlm, call
 from tests.unit.agent.test_tool_runtime import FakeGateway
 
 T0 = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
@@ -46,6 +55,7 @@ class NoProbe:
 
 class Blocking(Scenario):
     name = "blocking"
+    title = "Blocking"
     description = "waits until released"
 
     def __init__(self) -> None:
@@ -57,6 +67,7 @@ class Blocking(Scenario):
 
 class Broken(Scenario):
     name = "broken"
+    title = "Broken"
     description = "crashes"
 
     async def run(self, ctx: ScenarioContext) -> None:
@@ -68,10 +79,11 @@ def _service(
     max_active: int = 4,
     llm: StubLlm | None = None,
     run_timeout: float = 60,
+    gateway: FakeGateway | None = None,
 ) -> RunService:
     return RunService(
         runs=MemoryRunRepository(),
-        runtime=lambda _: ToolRuntime(gateway=FakeGateway(), vault=MemoryTokenVault()),
+        runtime=lambda _: ToolRuntime(gateway=gateway or FakeGateway(), vault=MemoryTokenVault()),
         llm=llm,
         probe=NoProbe(),
         clock=Clock(),
@@ -121,6 +133,7 @@ async def test_run_timeout_stops_hung_run() -> None:
 async def test_inner_timeout_is_not_reported_as_run_timeout() -> None:
     class InnerTimeout(Scenario):
         name = "inner_timeout"
+        title = "Inner timeout"
         description = "inner TimeoutError"
 
         async def run(self, ctx: ScenarioContext) -> None:
@@ -134,19 +147,51 @@ async def test_inner_timeout_is_not_reported_as_run_timeout() -> None:
     assert run.steps[-1].text == "Внутренняя ошибка агента: TimeoutError"
 
 
+class CallsGateway(Scenario):
+    name = "calls_gateway"
+    title = "Calls gateway"
+    description = "one call"
+
+    async def run(self, ctx: ScenarioContext) -> None:
+        await ctx.call(ToolName.LIST_ACTIONS)
+
+
+async def test_scenario_without_the_gateway_ends_with_an_error() -> None:
+    gateway = FakeGateway()
+    gateway.down = True
+    service = _service(CallsGateway(), gateway=gateway)
+
+    run = await service.wait(service.start_scenario("calls_gateway").id)
+
+    assert run.status is RunStatus.ERROR
+    assert run.steps[-1].text == "Шлюз не отвечает, запуск прерван"
+
+
+@pytest.mark.parametrize("down", [True, False])
+async def test_llm_run_without_the_gateway_ends_with_an_error(down: bool) -> None:
+    gateway = FakeGateway()
+    gateway.down = down
+    llm = StubLlm([LlmReply(None, (ToolCall("c1", "list_actions", "{}"),)), LlmReply("Готово")])
+    service = _service(llm=llm, gateway=gateway)
+
+    run = await service.wait(service.start_llm("t").id)
+
+    assert run.status is (RunStatus.ERROR if down else RunStatus.DONE)
+
+
 async def test_llm_error_marks_run_error() -> None:
     class Failing(StubLlm):
         async def complete(
             self, messages: Sequence[JsonObject], tools: Sequence[JsonObject]
         ) -> LlmReply:
-            raise LlmError("provider returned HTTP 429")
+            raise LlmError("провайдер вернул HTTP 429")
 
     service = _service(llm=Failing([]))
 
     run = await service.wait(service.start_llm("t").id)
 
     assert run.status is RunStatus.ERROR
-    assert run.steps[-1].text == "Ошибка LLM: provider returned HTTP 429"
+    assert run.steps[-1].text == "Ошибка модели: провайдер вернул HTTP 429"
 
 
 def test_llm_mode_needs_llm() -> None:
@@ -164,6 +209,122 @@ async def test_aclose_cancels_running() -> None:
 
     assert run.status is RunStatus.ERROR
     assert run.steps[-1].text == "Запуск остановлен"
+
+
+class LeavesOpen(Scenario):
+    name = "leaves_open"
+    title = "Leaves open"
+    description = "ends with an open intent"
+
+    def __init__(self, *, to_human: bool, crash: bool = False) -> None:
+        self.to_human, self.crash = to_human, crash
+
+    async def run(self, ctx: ScenarioContext) -> None:
+        preview = await ctx.preview("bank.transfer", {}, "t")
+        if self.to_human:
+            ctx.leave_to_human(preview)
+        if self.crash:
+            raise RuntimeError
+
+
+@pytest.mark.parametrize(
+    ("to_human", "crash", "still_open"),
+    [(False, False, ()), (True, False, ("int_1",)), (True, True, ())],
+    ids=["forgotten", "left-to-a-human", "left-but-crashed"],
+)
+async def test_finished_scenario_keeps_only_what_it_left_to_a_human(
+    to_human: bool, crash: bool, still_open: tuple[str, ...]
+) -> None:
+    gateway = FakeGateway(["pending_approval"])
+    service = _service(LeavesOpen(to_human=to_human, crash=crash), gateway=gateway)
+
+    run = await service.wait(service.start_scenario("leaves_open").id)
+
+    texts = [s.text for s in run.steps]
+    assert run.ledger.open_intents == still_open
+    assert not any("неотозванные" in (t or "") for t in texts)
+
+
+class SlowCancel(FakeGateway):
+    def __init__(self) -> None:
+        super().__init__(["approved"])
+        self.withdrawing, self.answer = asyncio.Event(), asyncio.Event()
+
+    async def cancel(self, intent_id: str, reason: str | None = None) -> GatewayReply:
+        self.withdrawing.set()
+        await self.answer.wait()
+        return await super().cancel(intent_id, reason)
+
+
+async def test_second_stop_does_not_interrupt_the_withdrawal() -> None:
+    previewed = asyncio.Event()
+
+    class Waiting(Scenario):
+        name = "waiting"
+        title = "Waiting"
+        description = "leaves an intent open"
+
+        async def run(self, ctx: ScenarioContext) -> None:
+            await ctx.preview("bank.transfer", {}, "t")
+            previewed.set()
+            await asyncio.Event().wait()
+
+    gateway = SlowCancel()
+    service = _service(Waiting(), gateway=gateway)
+    run = service.start_scenario("waiting")
+    await previewed.wait()
+
+    service.cancel(run.id)
+    await gateway.withdrawing.wait()
+    service.cancel(run.id)
+    gateway.answer.set()
+    await service.wait(run.id)
+
+    assert run.status is RunStatus.CANCELLED
+    assert run.ledger.open_intents == ()
+
+
+async def test_stop_after_the_last_step_does_not_interrupt_the_withdrawal() -> None:
+    gateway = SlowCancel()
+    preview = call("preview_operation", {"action": "bank.transfer", "params": {}})
+    llm = StubLlm([LlmReply(None, (preview,)), LlmReply("Готово")])
+    service = _service(llm=llm, gateway=gateway)
+    run = service.start_llm("t")
+
+    await gateway.withdrawing.wait()
+    service.cancel(run.id)
+    gateway.answer.set()
+    await service.wait(run.id)
+
+    assert run.status is RunStatus.DONE
+    assert run.ledger.open_intents == ()
+
+
+class CancelHangs(FakeGateway):
+    async def cancel(self, intent_id: str, reason: str | None = None) -> GatewayReply:
+        await asyncio.Event().wait()
+        return await super().cancel(intent_id, reason)
+
+
+class CancelCrashes(FakeGateway):
+    async def cancel(self, intent_id: str, reason: str | None = None) -> GatewayReply:
+        raise RuntimeError
+
+
+@pytest.mark.parametrize("gateway", [CancelHangs(["approved"]), CancelCrashes(["approved"])])
+async def test_failed_withdrawal_does_not_keep_the_run_open(
+    gateway: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_service, "WITHDRAW_TIMEOUT_SECONDS", 0.01)
+    preview = call("preview_operation", {"action": "bank.transfer", "params": {}})
+    llm = StubLlm([LlmReply(None, (preview,)), LlmReply("Готово")])
+    service = _service(llm=llm, gateway=gateway)
+
+    async with asyncio.timeout(2):
+        run = await service.wait(service.start_llm("t").id)
+
+    assert run.status is RunStatus.DONE
+    assert run.steps[-1].text == "Остались неотозванные заявки: K7Q2"
 
 
 def test_repository_keeps_running_and_evicts_finished() -> None:
@@ -355,9 +516,9 @@ async def test_llm_client_stops_retrying(
 @pytest.mark.parametrize(
     ("status", "body", "message"),
     [
-        (429, {"error": {"message": "echo: llm-key"}}, "provider returned HTTP 429"),
-        (200, {"choices": []}, "unexpected provider response"),
-        (200, {"choices": [{"message": "text"}]}, "unexpected provider response"),
+        (429, {"error": {"message": "echo: llm-key"}}, "провайдер вернул HTTP 429"),
+        (200, {"choices": []}, "непонятный ответ провайдера"),
+        (200, {"choices": [{"message": "text"}]}, "непонятный ответ провайдера"),
     ],
 )
 async def test_llm_client_errors(status: int, body: object, message: str) -> None:

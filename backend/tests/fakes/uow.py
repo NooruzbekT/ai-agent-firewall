@@ -5,12 +5,14 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from types import TracebackType
 from typing import Self
 
 from aff.gateway.domain.entities.audit_event import (
     AuditAnchor,
     AuditEvent,
+    AuditEventType,
     AuditRecord,
     ChainHead,
     ChainVerification,
@@ -29,12 +31,15 @@ from aff.gateway.domain.ports.repositories import (
     OperationFilter,
     OperationRepository,
     Page,
+    SpendingFilter,
     TokenRepository,
 )
 from aff.gateway.domain.services.audit_chain import GENESIS_HASH, AuditChain
+from aff.gateway.domain.services.journal_state import REPLAYED_EVENTS, StoredState
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus, TokenStatus
+from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from tests.fakes.system import DEFAULT_NOW
 
 
@@ -45,6 +50,7 @@ class Store:
     operations: dict[str, Operation] = field(default_factory=dict)
     audit: list[AuditRecord] = field(default_factory=list)
     kv: dict[str, str] = field(default_factory=dict)
+    kv_expires: dict[str, datetime] = field(default_factory=dict)
 
 
 class _Intents:
@@ -85,6 +91,30 @@ class _Intents:
     async def count_by_status(self) -> Mapping[IntentStatus, int]:
         return Counter(i.status for i in self._s.intents.values())
 
+    async def stored_states(self, after: str | None, limit: int) -> Sequence[StoredState]:
+        operations = {o.intent_id: o for o in self._s.operations.values()}
+        states = []
+        for i in sorted(self._s.intents.values(), key=lambda i: i.id):
+            if after is not None and i.id <= after:
+                continue
+            o = operations.get(i.id)
+            states.append(
+                StoredState(
+                    intent_id=i.id,
+                    agent_id=i.agent_id,
+                    status=str(i.status),
+                    params_hash=str(i.params_hash),
+                    actual_hash=str(ParamsFingerprint.of(i.action, i.params)),
+                    effect=str(i.decision.effect),
+                    decided_by=i.decided_by,
+                    operation_id=o.id if o else None,
+                    operation_status=str(o.status) if o else None,
+                    operation_hash=str(ParamsFingerprint.of(o.action, o.params)) if o else None,
+                    external_ref=o.external_ref if o else None,
+                )
+            )
+        return states[:limit]
+
     async def human_decisions(self, since: datetime) -> Sequence[HumanDecision]:
         return [
             HumanDecision(i.status is IntentStatus.REJECTED, i.created_at, i.decided_at)
@@ -92,7 +122,39 @@ class _Intents:
             if i.decided_by is not None and i.decided_at is not None and i.decided_at >= since
         ]
 
-    async def count_pending(self, agent_id: str, now: datetime) -> int:
+    async def spent(self, flt: SpendingFilter) -> Decimal:
+        found = [
+            i
+            for i in self._s.intents.values()
+            if i.action == flt.action
+            and (
+                i.status
+                in {
+                    IntentStatus.EXECUTING,
+                    IntentStatus.EXECUTED,
+                    IntentStatus.UNKNOWN,
+                    IntentStatus.ROLLED_BACK,
+                }
+                or (
+                    i.status is IntentStatus.APPROVED
+                    and i.expires_at is not None
+                    and i.expires_at > flt.now
+                )
+            )
+            and (i.decided_at or i.created_at) > flt.since
+            and (flt.agent_id is None or i.agent_id == flt.agent_id)
+            and all(i.params.get(k) == v for k, v in flt.group.items())
+            and not (flt.autonomous_only and i.decided_by is not None)
+            and i.id != flt.exclude
+        ]
+        if flt.amount_field is None:
+            return Decimal(len(found))
+        amounts = [i.params.get(flt.amount_field) for i in found]
+        return sum((Decimal(a) for a in amounts if isinstance(a, int | Decimal)), Decimal(0))
+
+    async def count_pending(
+        self, agent_id: str, now: datetime, withdrawn_since: datetime | None = None
+    ) -> int:
         return sum(
             i.agent_id == agent_id
             and (
@@ -103,6 +165,7 @@ class _Intents:
                     and i.decision.effect is Effect.REQUIRE_APPROVAL
                     and i.expires_at is not None
                     and i.expires_at > now
+                    and (withdrawn_since is None or i.created_at > withdrawn_since)
                 )
             )
             for i in self._s.intents.values()
@@ -176,6 +239,8 @@ class _Operations:
             and (flt.action is None or str(o.action) == flt.action)
             and (flt.updated_before is None or o.updated_at < flt.updated_before)
             and (flt.updated_after is None or o.updated_at >= flt.updated_after)
+            and (flt.reconcile_due is None or o.reconcile_due(flt.reconcile_due))
+            and (not flt.reconcile_open or o.reconcile.closed_at is None)
             and (cursor is None or (o.id > cursor if flt.oldest_first else o.id < cursor))
         ]
         page = tuple(items[:limit])
@@ -240,6 +305,26 @@ class _Audit:
     async def hash_at(self, seq: int) -> str | None:
         return next((r.hash for r in self._s.audit if r.seq == seq), None)
 
+    async def trail(self, intent_ids: Sequence[str]) -> Sequence[AuditEvent]:
+        return [
+            r.event
+            for r in self._s.audit
+            if r.event.intent_id in intent_ids and r.event.event in REPLAYED_EVENTS
+        ]
+
+    async def missing_intents(self, limit: int) -> Sequence[str]:
+        missing = [
+            r.event.intent_id
+            for r in self._s.audit
+            if r.event.event is AuditEventType.POLICY_EVALUATED
+            and r.event.intent_id is not None
+            and r.event.intent_id not in self._s.intents
+        ]
+        return missing[:limit]
+
+    async def count_by_event(self) -> Mapping[AuditEventType, int]:
+        return Counter(r.event.event for r in self._s.audit)
+
 
 class _KeyValue:
     def __init__(self, store: Store) -> None:
@@ -248,8 +333,17 @@ class _KeyValue:
     async def get(self, key: str) -> str | None:
         return self._s.kv.get(key)
 
-    async def set(self, key: str, value: str) -> None:
+    async def set(self, key: str, value: str, expires_at: datetime | None = None) -> None:
         self._s.kv[key] = value
+        self._s.kv_expires.pop(key, None)
+        if expires_at is not None:
+            self._s.kv_expires[key] = expires_at
+
+    async def purge_expired(self, now: datetime) -> int:
+        expired = [key for key, at in self._s.kv_expires.items() if at <= now]
+        for key in expired:
+            del self._s.kv[key], self._s.kv_expires[key]
+        return len(expired)
 
 
 class InMemoryUnitOfWork:

@@ -9,6 +9,10 @@ from sqlalchemy.types import TypeDecorator
 _FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
+def parse_utc(text: str) -> datetime:
+    return datetime.strptime(text, _FORMAT).replace(tzinfo=UTC)
+
+
 class UtcDateTime(TypeDecorator[datetime]):
     """UTC-текст фиксированной ширины: строковое сравнение в SQL хронологично."""
 
@@ -23,6 +27,4 @@ class UtcDateTime(TypeDecorator[datetime]):
         return value.astimezone(UTC).strftime(_FORMAT)
 
     def process_result_value(self, value: str | None, dialect: Dialect) -> datetime | None:
-        if value is None:
-            return None
-        return datetime.strptime(value, _FORMAT).replace(tzinfo=UTC)
+        return None if value is None else parse_utc(value)

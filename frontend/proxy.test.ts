@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createServer, preview, type PreviewServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-type Hit = { url: string; admin: string | undefined; operator: string | undefined };
+type Hit = Record<"admin" | "operator" | "name", string | undefined> & { url: string };
 type Reply = { status: number; cors: string | undefined; headers: IncomingHttpHeaders };
 
 const CONFIG = join(import.meta.dirname, "vite.config.ts");
@@ -46,6 +46,7 @@ beforeAll(async () => {
       url: req.url ?? "",
       admin: req.headers["x-admin-key"] as string | undefined,
       operator: req.headers["x-operator-key"] as string | undefined,
+      name: req.headers["x-operator-name"] as string | undefined,
     });
     if (req.url === "/redirect") {
       res.writeHead(307, {
@@ -117,9 +118,15 @@ describe.each(servers)("прокси %s", (_, start) => {
     expect((await send(port, "GET", "/api/admin/summary", same)).status).toBe(200);
     expect((await send(port, "GET", "/agent-api/runs", same)).status).toBe(200);
     expect(hits).toEqual([
-      { url: "/admin/summary", admin: "admin-test", operator: undefined },
-      { url: "/runs", admin: undefined, operator: "operator-test" },
+      { url: "/admin/summary", admin: "admin-test", operator: undefined, name: "operator" },
+      { url: "/runs", admin: undefined, operator: "operator-test", name: undefined },
     ]);
+  });
+
+  it("заменяет присланное имя оператора", async () => {
+    hits.length = 0;
+    await send(port, "POST", "/api/admin/intents/int_1/approve", { "x-operator-name": "other" });
+    expect(hits.map((hit) => hit.name)).toEqual(["operator"]);
   });
 
   it.each([

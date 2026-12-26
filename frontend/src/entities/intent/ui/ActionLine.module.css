@@ -1,0 +1,22 @@
+.line {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.title {
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.detail,
+.code {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: 1.4;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}

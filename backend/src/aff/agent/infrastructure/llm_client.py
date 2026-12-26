@@ -55,29 +55,35 @@ class OpenAiCompatibleLlm:
             try:
                 response = await self._client.post("chat/completions", json=payload)
             except httpx2.TimeoutException as exc:
-                # Таймаут не повторяется: каждая попытка ждёт LLM_TIMEOUT_SECONDS целиком, повторы
-                # растянули бы шаг на минуты.
-                raise LlmError(f"provider unreachable ({type(exc).__name__})") from exc
+                # Без повтора: каждая попытка ждала бы LLM_TIMEOUT_SECONDS целиком.
+                raise LlmError(f"провайдер недоступен ({type(exc).__name__})") from exc
             except httpx2.HTTPError as exc:
                 delay = _delay(attempt, None)
                 if delay is None:
-                    raise LlmError(f"provider unreachable ({type(exc).__name__})") from exc
+                    raise LlmError(f"провайдер недоступен ({type(exc).__name__})") from exc
                 failure = type(exc).__name__
             else:
                 if response.status_code == 200:
                     break
                 delay = _delay(attempt, response) if _retryable(response) else None
                 if delay is None:
-                    # Тело ответа провайдера не выводится: в нём может оказаться эхо запроса.
-                    raise LlmError(f"provider returned HTTP {response.status_code}")
+                    # Без тела ответа: в нём может быть эхо запроса.
+                    raise LlmError(f"провайдер вернул HTTP {response.status_code}")
                 failure = str(response.status_code)
             attempt += 1
             _log.warning("llm_retry", attempt=attempt, failure=failure, delay=delay)
             await self._sleep(delay)
         try:
             return _reply(response.json())
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise LlmError("unexpected provider response") from exc
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            RecursionError,
+        ) as exc:
+            raise LlmError("непонятный ответ провайдера") from exc
 
 
 def _retryable(response: httpx2.Response) -> bool:

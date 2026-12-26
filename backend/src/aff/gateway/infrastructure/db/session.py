@@ -22,7 +22,13 @@ def ensure_sqlite_dir(url: str) -> None:
         Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
 
 
+def _text(raw: bytes) -> str:
+    # Драйвер на невалидном UTF-8 отказывает всему запросу; с заменой не сойдётся хеш строки.
+    return raw.decode("utf-8", "replace")
+
+
 def _on_connect(dbapi_connection: Any, _record: Any) -> None:
+    dbapi_connection.driver_connection.text_factory = _text
     # Неявный BEGIN драйвера отключён, чтобы режим блокировки задавал `_on_begin`.
     dbapi_connection.isolation_level = None
     cursor = dbapi_connection.cursor()

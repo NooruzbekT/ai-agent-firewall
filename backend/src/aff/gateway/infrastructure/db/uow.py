@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import sqlite3
 from types import TracebackType
 from typing import Self
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from aff.gateway.domain.errors import StorageBusyError
 from aff.gateway.domain.ports.repositories import (
     AuditRepository,
     IntentRepository,
@@ -21,6 +24,12 @@ from aff.gateway.infrastructure.db.repositories import (
     SqlTokenRepository,
 )
 from aff.gateway.infrastructure.db.session import session_factory
+
+
+def _is_busy(exc: OperationalError) -> bool:
+    """Младший байт — основной код SQLite, старшие уточняют его (BUSY_SNAPSHOT и др.)."""
+    code = getattr(exc.orig, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY
 
 
 class SqlUnitOfWork:
@@ -63,6 +72,8 @@ class SqlUnitOfWork:
             await session.rollback()
         finally:
             await session.close()
+        if isinstance(exc, OperationalError) and _is_busy(exc):
+            raise StorageBusyError from exc
 
     async def commit(self) -> None:
         if self._read_only:

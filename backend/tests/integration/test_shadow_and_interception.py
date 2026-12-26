@@ -161,7 +161,6 @@ async def test_bank_execute_result_is_hidden_from_the_agent(gateway: Gateway) ->
 
 
 async def test_agent_never_sees_customer_pii(gateway: Gateway) -> None:
-    """Ни preview, ни повторное чтение intent, ни ответ execute не отдают агенту карточку."""
     params = {"customer_id": "CUS-1002", "email": "new@example.com"}
     preview = await gateway.preview("crm.update_customer", params)
     body = preview.json()
@@ -173,7 +172,10 @@ async def test_agent_never_sees_customer_pii(gateway: Gateway) -> None:
     stored = await gateway.client.get(
         f"/v1/intents/{intent_id}", headers={"X-Agent-Key": AGENT_KEY}
     )
-    executed = await gateway.execute(intent_id, body["token"], "crm.update_customer", params)
+    approved = await gateway.operator.post(f"/admin/intents/{intent_id}/approve")
+    assert approved.status_code == 200
+    token = (await gateway.client.get(f"/v1/intents/{intent_id}")).json()["token"]
+    executed = await gateway.execute(intent_id, token, "crm.update_customer", params)
     assert executed.status_code == 200
     result = executed.json()["operation"]["result"]
     assert result["customer"]["tier"] == "standard"

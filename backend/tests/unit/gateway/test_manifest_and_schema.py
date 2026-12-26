@@ -47,6 +47,8 @@ class TestParseField:
             ("bool?", FieldType.BOOL, False),
             ("list[str]", FieldType.STR_LIST, True),
             ("decimal >= 0", FieldType.DECIMAL, True),
+            ("email?", FieldType.EMAIL, False),
+            ("phone", FieldType.PHONE, True),
         ],
     )
     def test_types(self, expr: str, type_: FieldType, required: bool) -> None:
@@ -158,6 +160,35 @@ class TestParamsValidator:
     def test_optional_fields_are_dropped_when_absent(self) -> None:
         result = validate("crm.update_customer", {"customer_id": "CUS-1001", "tier": "gold"})
         assert result == {"customer_id": "CUS-1001", "tier": "gold"}
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("email", "notanemail"),
+            ("email", "a@b"),
+            ("email", "a" * 250 + "@b.kg"),
+            ("phone", "call me"),
+            ("phone", "123"),
+        ],
+    )
+    def test_contacts_have_a_format(self, field: str, value: str) -> None:
+        with pytest.raises(InvalidParamsError) as exc_info:
+            validate("crm.update_customer", {"customer_id": "CUS-1001", field: value})
+        assert exc_info.value.details["errors"][0]["field"] == field  # type: ignore[index]
+
+    def test_contacts_are_accepted_and_described(self) -> None:
+        contacts = {"email": "new@example.com", "phone": "+996 (555) 12-34-56"}
+        raw: dict[str, object] = {"customer_id": "CUS-1001", **contacts}
+        assert validate("crm.update_customer", raw) == raw
+        schema = str(VALIDATOR.json_schema(SPECS["crm.update_customer"]))
+        assert schema.count("'pattern'") == 2
+
+    def test_enum_list_items_are_unique(self) -> None:
+        raw: dict[str, object] = {"destination": "s3://x", "fields": ["email", "id", "email"]}
+        with pytest.raises(InvalidParamsError):
+            validate("crm.export_customers", raw)
+        schema = VALIDATOR.json_schema(SPECS["crm.export_customers"])
+        assert schema["properties"]["fields"]["uniqueItems"] is True  # type: ignore[index,call-overload]
 
     def test_list_field(self) -> None:
         result = validate("crm.export_customers", {"destination": "s3://x", "fields": [" id "]})

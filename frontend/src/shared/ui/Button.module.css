@@ -3,60 +3,47 @@
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  height: 32px;
-  padding: 0 var(--sp-3);
+  height: 36px;
+  padding: 0 14px;
   border: 1px solid transparent;
   border-radius: var(--radius);
   font-size: var(--fs-s);
   font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-
-.button:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
+    color var(--dur-fast) var(--ease-out);
 }
 
 .small {
-  height: 26px;
-  padding: 0 var(--sp-2);
+  height: 30px;
+  padding: 0 10px;
   font-size: var(--fs-xs);
 }
 
 .large {
-  height: 38px;
+  height: 42px;
   padding: 0 var(--sp-4);
   font-size: var(--fs);
 }
 
 .primary {
   background: var(--text);
-  color: #0d141e;
+  color: var(--on-text);
 }
 
-.primary:hover:not(:disabled) {
-  background: #ffffff;
+.primary:hover {
+  background: #fff;
 }
 
 .secondary {
   background: transparent;
-  border-color: var(--line-strong);
+  border-color: var(--control);
   color: var(--text);
-}
-
-.secondary:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: #46597a;
 }
 
 .ghost {
@@ -64,46 +51,55 @@
   color: var(--muted);
 }
 
-.ghost:hover:not(:disabled) {
+.secondary:hover,
+.ghost:hover {
   background: var(--hover);
   color: var(--text);
 }
 
 .allow {
-  background: color-mix(in oklab, var(--allow) 16%, transparent);
-  border-color: color-mix(in oklab, var(--allow) 45%, transparent);
-  color: #bff5d3;
+  background: var(--approve-bg);
+  border-color: var(--allow);
+  color: var(--approve-ink);
 }
 
-.allow:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--allow) 26%, transparent);
+.allow:hover {
+  background: var(--approve-hover);
 }
 
 .deny {
   background: transparent;
-  border-color: color-mix(in oklab, var(--deny) 45%, transparent);
-  color: #fdb4b4;
-}
-
-.deny:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--deny) 14%, transparent);
+  border-color: var(--deny);
+  color: var(--deny-ink);
 }
 
 .rollback {
   background: transparent;
-  border-color: color-mix(in oklab, var(--rollback) 50%, transparent);
-  color: #b9d3fd;
+  border-color: var(--rollback);
+  color: var(--rollback-ink);
 }
 
-.rollback:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--rollback) 14%, transparent);
+.deny:hover,
+.rollback:hover {
+  background: var(--hover);
+}
+
+.button:is(:disabled, [aria-disabled="true"]) {
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.button[aria-busy="true"] {
+  cursor: progress;
 }
 
 .icon {
-  width: 32px;
+  width: 36px;
   padding: 0;
 }
 
 .small.icon {
-  width: 26px;
+  width: 30px;
 }

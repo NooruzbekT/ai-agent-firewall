@@ -1,69 +1,65 @@
 import { useQuery } from "@tanstack/react-query";
-import { accountsOf } from "@/entities/account";
-import { summaryQueries } from "@/entities/summary";
-import { formatMoney } from "@/shared/lib";
-import { Badge, EmptyState, numCell, Panel, Skeleton, Table } from "@/shared/ui";
+import { accountsOf, type Account } from "@/entities/account";
+import { summaryQueries, systemState } from "@/entities/summary";
+import { cn, formatMoney } from "@/shared/lib";
+import { EmptyState, ErrorState, Mono, numCell, Panel, Skeleton, Table } from "@/shared/ui";
 import styles from "./AccountsPanel.module.css";
 
-function level(ratio: number): "low" | "high" | "full" {
-  return ratio >= 1 ? "full" : ratio >= 0.7 ? "high" : "low";
+function Spent({ account }: { account: Account }) {
+  if (Number(account.daily_limit) === 0)
+    return <span className={styles.muted}>исходящие закрыты</span>;
+  return (
+    <>
+      {formatMoney(account.spent_today)}{" "}
+      <span className={styles.muted}>из {formatMoney(account.daily_limit)}</span>
+    </>
+  );
 }
 
 export function AccountsPanel() {
-  const { data } = useQuery(summaryQueries.summary());
+  const { data, isPending, error, refetch } = useQuery(summaryQueries.summary());
   const accounts = data ? accountsOf(data.resources) : null;
   return (
-    <Panel title="Счета банка" hint="как их видит шлюз" flush>
-      {!data ? (
+    <Panel title="Счета банка" flush>
+      {isPending ? (
         <Skeleton lines={4} />
-      ) : !accounts ? (
-        <EmptyState title="Ресурс bank.accounts не подключён" />
-      ) : accounts.error ? (
-        <EmptyState title="Банк не ответил">{accounts.error}</EmptyState>
+      ) : !data ? (
+        <ErrorState title="Счета не загрузились" error={error} onRetry={() => void refetch()} />
+      ) : accounts?.error ? (
+        <EmptyState
+          title={<span className={styles.failed}>Банк {systemState(accounts.error).text}</span>}
+        >
+          Балансы неизвестны.{" "}
+          {systemState(accounts.error).refuses
+            ? "Новые действия агента с банком шлюз запретит."
+            : "Запрос повторяется сам."}
+        </EmptyState>
+      ) : !accounts?.items.length ? (
+        <EmptyState title="Счетов нет" />
       ) : (
         <Table aria-label="Счета">
           <thead>
             <tr>
               <th>Счёт</th>
               <th className={numCell}>Баланс</th>
-              <th>Потрачено за день</th>
-              <th>Статус</th>
+              <th className={numCell}>Потрачено сегодня</th>
             </tr>
           </thead>
           <tbody>
-            {accounts.items.map((a) => {
-              const spent = Number(a.spent_today);
-              const limit = Number(a.daily_limit);
-              const ratio = limit > 0 ? Math.min(spent / limit, 1) : 0;
+            {accounts.items.map((account) => {
+              const closed = account.status !== "open";
               return (
-                <tr key={a.id} className={a.status !== "open" ? styles.closed : undefined}>
+                <tr key={account.id} className={cn(closed && styles.muted)}>
                   <td>
-                    <div>{a.name}</div>
-                    <div className={styles.id}>{a.id}</div>
+                    {account.name}
+                    <div className={styles.id}>
+                      <Mono>{account.id}</Mono>
+                      {closed && " закрыт"}
+                    </div>
                   </td>
-                  <td className={`${numCell} ${styles.balance}`}>{formatMoney(a.balance)}</td>
-                  <td>
-                    {limit > 0 ? (
-                      <div className={styles.limit}>
-                        <div className={styles.bar} aria-hidden>
-                          <div
-                            className={styles.fill}
-                            data-level={level(ratio)}
-                            style={{ width: `${ratio * 100}%` }}
-                          />
-                        </div>
-                        <span className={styles.limitText}>
-                          {formatMoney(a.spent_today)} из {formatMoney(a.daily_limit)}
-                        </span>
-                      </div>
-                    ) : (
-                      <span className={styles.limitText}>без лимита</span>
-                    )}
-                  </td>
-                  <td>
-                    <Badge tone={a.status === "open" ? "neutral" : "deny"}>
-                      {a.status === "open" ? "Открыт" : "Закрыт"}
-                    </Badge>
+                  <td className={cn(numCell, styles.balance)}>{formatMoney(account.balance)}</td>
+                  <td className={cn(numCell, styles.spent)}>
+                    <Spent account={account} />
                   </td>
                 </tr>
               );

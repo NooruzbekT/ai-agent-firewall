@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import re
+from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from aff.gateway.application.retry import FINISH_DELAYS
+from aff.shared.logging import check_level
 
 # Самый длинный откат (bank.transfer): 2 чтения до, компенсация, 2 чтения после.
 LONGEST_CALL_CHAIN = 5
 
 DEFAULT_AGENT_ID = "demo-agent"
+DB_DRIVER = "sqlite+aiosqlite"
 
 
 def parse_agent_keys(raw: str) -> dict[str, str]:
@@ -50,6 +57,29 @@ def parse_chat_ids(raw: str) -> frozenset[int]:
     return frozenset(ids)
 
 
+def parse_utc_offset(raw: str) -> tzinfo | None:
+    """`+06:00`; пусто — пояс машины шлюза. Не имя пояса: в Windows нет базы поясов."""
+    if not raw.strip():
+        return None
+    match = re.fullmatch(r"([+-])(\d{2}):([0-5]\d)", raw.strip())
+    if match is None or int(match[2]) > 14:
+        raise ValueError("must look like +06:00")
+    offset = timedelta(hours=int(match[2]), minutes=int(match[3]))
+    return timezone(-offset if match[1] == "-" else offset)
+
+
+def parse_public_url(raw: str) -> str | None:
+    """Telegram отклоняет сообщение целиком, если в адресе кнопки имя без точки (`localhost`)."""
+    url = raw.strip().rstrip("/")
+    if not url:
+        return None
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or "." not in host or host.startswith("127."):
+        raise ValueError("must be an http(s) address reachable from the phone, not localhost")
+    return url
+
+
 # Ключ журнала живёт дольше токенов: подбор слабого ключа даёт право переписать историю.
 MIN_AUDIT_SECRET = 32
 # Вне демо: значения из .env.example короче, поэтому не пройдут.
@@ -59,9 +89,10 @@ MIN_SECRET = 32
 class GatewaySettings(BaseSettings):
     """Base URL и ключи коннекторов здесь не задаются: манифест называет переменные окружения."""
 
-    # Иначе ValidationError печатает сырые значения env (input_value) мимо SecretStr.
+    # hide_input_in_errors: иначе ValidationError печатает значения env мимо SecretStr.
+    # env_ignore_empty: незаданную переменную Compose передаёт пустой (`${VAR:-}`).
     model_config = SettingsConfigDict(
-        extra="ignore", case_sensitive=False, hide_input_in_errors=True
+        extra="ignore", case_sensitive=False, hide_input_in_errors=True, env_ignore_empty=True
     )
 
     token_secret: SecretStr
@@ -76,12 +107,23 @@ class GatewaySettings(BaseSettings):
     gateway_database_url: str = "sqlite+aiosqlite:///data/gateway.db"
     audit_anchor_path: Path = Path("data/audit-anchors.log")
     audit_anchor_interval_seconds: float = Field(default=60.0, gt=0)
+    audit_check_interval_seconds: float = Field(default=60.0, gt=0)
+    audit_full_check_interval_seconds: float = Field(default=600.0, gt=0)
+    # Всплеск с запасом на параллельные запуски агента и опрос ожидающих заявок.
+    agent_rate_per_second: float = Field(default=20.0, gt=0)
+    agent_rate_burst: int = Field(default=100, ge=1)
     policies_path: Path = Path("config/policies.yaml")
     connectors_dir: Path = Path("config/connectors")
     connector_timeout_seconds: float = Field(default=5.0, gt=0)
     log_level: str = "INFO"
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_admin_chat_ids: str = ""
+    # Сверка карточек с заявками; решения и новые заявки её будят сразу.
+    telegram_sync_interval_seconds: float = Field(default=3.0, gt=0)
+    telegram_utc_offset: str = ""
+    # За сколько до истечения напомнить о заявке; 0 — не напоминать.
+    approval_reminder_seconds: int = Field(default=180, ge=0)
+    dashboard_public_url: str = ""
     background_jobs: bool = True
     expire_interval_seconds: float = Field(default=5.0, gt=0)
     reconcile_interval_seconds: float = Field(default=10.0, gt=0)
@@ -112,11 +154,38 @@ class GatewaySettings(BaseSettings):
             raise ValueError("at least one agent key is required")
         return value
 
+    @field_validator("gateway_database_url")
+    @classmethod
+    def _database_url(cls, value: str) -> str:
+        try:
+            driver = make_url(value).drivername
+        except ArgumentError:
+            driver = ""
+        if driver != DB_DRIVER:
+            raise ValueError(f"must look like {DB_DRIVER}:///data/gateway.db")
+        return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _log_level(cls, value: str) -> str:
+        return check_level(value)
+
     @field_validator("telegram_admin_chat_ids")
     @classmethod
     def _chat_ids(cls, value: str) -> str:
         parse_chat_ids(value)
         return value
+
+    @field_validator("telegram_utc_offset")
+    @classmethod
+    def _utc_offset(cls, value: str) -> str:
+        parse_utc_offset(value)
+        return value
+
+    @field_validator("dashboard_public_url")
+    @classmethod
+    def _public_url(cls, value: str) -> str:
+        return parse_public_url(value) or ""
 
     @model_validator(mode="after")
     def _admin_key_is_not_an_agent_key(self) -> GatewaySettings:

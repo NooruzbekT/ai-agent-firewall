@@ -102,6 +102,7 @@ class TestTokenSigner:
             {"exp": True},
             {"exp": 1.5},
             {"jti": ""},
+            {"jti": "t" * MAX_TOKEN_LENGTH},
             {"params_hash": "XYZ"},
             {"extra": 1},
         ],

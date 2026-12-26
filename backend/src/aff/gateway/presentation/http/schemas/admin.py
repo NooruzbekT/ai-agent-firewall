@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import ConfigDict, JsonValue
+from pydantic import ConfigDict, Field, JsonValue
 
 from aff.gateway.application.admin.connectors import ConnectorStatus
 from aff.gateway.application.admin.policies import ActivePolicy
@@ -12,12 +12,16 @@ from aff.gateway.application.admin.queries import IntentDetails
 from aff.gateway.application.admin.summary import APPROVAL_STATS_WINDOW, Summary
 from aff.gateway.domain.entities.audit_event import (
     AuditEventType,
+    AuditProblem,
     AuditRecord,
     ChainVerification,
+    MismatchReason,
 )
-from aff.gateway.domain.policy.model import Operator
+from aff.gateway.domain.entities.intent import binding_code
+from aff.gateway.domain.policy.model import Operator, RollingLimit
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
+from aff.gateway.domain.value_objects.risk import RiskLevel
 from aff.gateway.presentation.http.schemas.catalog import ActionView
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.gateway.presentation.http.schemas.intents import IntentView, OperationView
@@ -32,9 +36,19 @@ class ChaosMode(StrEnum):
     FAIL_COMPENSATION = "fail_compensation"
 
 
+Damaged = Annotated[
+    list[str],
+    Field(
+        description="Нечитаемые строки этой страницы: id, для журнала — seq. "
+        "Базу правили в обход шлюза"
+    ),
+]
+
+
 class IntentsPage(ApiModel):
     items: list[IntentView]
     next_cursor: str | None = None
+    damaged: Damaged = Field(default_factory=list)
 
 
 class AdminIntentView(ApiModel):
@@ -53,6 +67,7 @@ class AdminIntentView(ApiModel):
 class OperationsPage(ApiModel):
     items: list[OperationView]
     next_cursor: str | None = None
+    damaged: Damaged = Field(default_factory=list)
 
 
 class AuditEventView(ApiModel):
@@ -63,6 +78,7 @@ class AuditEventView(ApiModel):
     actor: str
     agent_id: str | None = None
     intent_id: str | None = None
+    binding_code: str | None = None
     operation_id: str | None = None
     request_id: str | None = None
     data: dict[str, JsonValue]
@@ -80,6 +96,7 @@ class AuditEventView(ApiModel):
             actor=event.actor,
             agent_id=event.agent_id,
             intent_id=event.intent_id,
+            binding_code=binding_code(event.intent_id) if event.intent_id else None,
             operation_id=event.operation_id,
             request_id=event.request_id,
             data=jsonable(event.data),
@@ -91,6 +108,12 @@ class AuditEventView(ApiModel):
 class AuditPage(ApiModel):
     items: list[AuditEventView]
     next_cursor: str | None = None
+    damaged: Damaged = Field(default_factory=list)
+
+
+class StateMismatchView(ApiModel):
+    intent_id: str
+    reason: MismatchReason
 
 
 class AuditVerifyView(ApiModel):
@@ -98,6 +121,8 @@ class AuditVerifyView(ApiModel):
     checked: int
     broken_at: int | None = None
     anchor_mismatch: bool = False
+    state_checked: int
+    state_mismatches: list[StateMismatchView]
 
     @classmethod
     def of(cls, result: ChainVerification) -> AuditVerifyView:
@@ -106,6 +131,10 @@ class AuditVerifyView(ApiModel):
             checked=result.checked,
             broken_at=result.broken_at,
             anchor_mismatch=result.anchor_mismatch,
+            state_checked=result.state_checked,
+            state_mismatches=[
+                StateMismatchView(intent_id=m.intent_id, reason=m.reason) for m in result.mismatches
+            ],
         )
 
 
@@ -115,6 +144,14 @@ class ConditionView(ApiModel):
     value: JsonValue
 
 
+class LimitView(ApiModel):
+    field: str | None
+    window_seconds: int
+    max: str
+    per_agent: bool
+    group_by: list[str]
+
+
 class RuleView(ApiModel):
     id: str
     action: str
@@ -122,6 +159,7 @@ class RuleView(ApiModel):
     reason: str | None = None
     agents: list[str] | None = None
     conditions: list[ConditionView]
+    limit: LimitView | None = None
 
 
 class ReadRuleView(ApiModel):
@@ -129,8 +167,22 @@ class ReadRuleView(ApiModel):
     agents: list[str] | None = None
 
 
+def _limit(limit: RollingLimit | None) -> dict[str, object] | None:
+    if limit is None:
+        return None
+    return {
+        "field": limit.field,
+        "window_seconds": int(limit.window.total_seconds()),
+        "max": jsonable(limit.maximum),
+        "per_agent": limit.per_agent,
+        "group_by": list(limit.group_by),
+    }
+
+
 class PolicyView(ApiModel):
     raw: str
+    sha256: str
+    human_from_risk: RiskLevel | None
     default_effect: Literal["require_approval", "deny"]
     rules: list[RuleView]
     reads: list[ReadRuleView]
@@ -142,6 +194,8 @@ class PolicyView(ApiModel):
         return cls.model_validate(
             {
                 "raw": active.raw,
+                "sha256": active.sha256,
+                "human_from_risk": policy.human_from_risk,
                 "default_effect": str(policy.default_effect),
                 "rules": [
                     {
@@ -154,6 +208,7 @@ class PolicyView(ApiModel):
                             {"field": c.field, "op": str(c.op), "value": jsonable(c.value)}
                             for c in rule.conditions
                         ],
+                        "limit": _limit(rule.limit),
                     }
                     for rule in policy.rules
                 ],
@@ -186,7 +241,11 @@ def _chaos(mode: str | None) -> ChaosMode | None:
 
 class ConnectorView(ApiModel):
     name: str
-    healthy: bool
+    healthy: Annotated[bool, Field(description="Проходят и /health, и чтение всех ресурсов")]
+    error: Annotated[
+        str | None,
+        Field(description="Код первой ошибки, тот же, что в resources сводки; null — работает"),
+    ] = None
     demo_controls: bool
     chaos_mode: ChaosMode | None = None
     resources: list[ResourceInfoView]
@@ -197,6 +256,7 @@ class ConnectorView(ApiModel):
         return cls(
             name=status.name,
             healthy=status.healthy,
+            error=status.error,
             demo_controls=status.demo_controls,
             chaos_mode=_chaos(status.chaos_mode),
             resources=[
@@ -265,6 +325,8 @@ class SummaryView(ApiModel):
     resources: list[ResourceView]
     audit_valid: bool
     audit_checked: int
+    audit_problem: AuditProblem | None = None
+    audit_verified_at: datetime | None = None
 
     @classmethod
     def of(cls, summary: Summary) -> SummaryView:
@@ -294,4 +356,6 @@ class SummaryView(ApiModel):
             ],
             audit_valid=summary.audit.valid,
             audit_checked=summary.audit.checked,
+            audit_problem=summary.audit.problem,
+            audit_verified_at=summary.audit_verified_at,
         )

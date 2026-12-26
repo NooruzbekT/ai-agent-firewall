@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext, IntentResult, PreviewCommand
+from aff.gateway.application.intents.simulation import assess, preview_of, simulate
 from aff.gateway.application.notify import notify_safely
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.taint import SessionTaint
@@ -22,13 +23,13 @@ from aff.gateway.domain.policy.evaluator import evaluate
 from aff.gateway.domain.ports.connector import ConnectorPort, ConnectorRegistry
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.params_validator import ParamsValidator
+from aff.gateway.domain.ports.policy_source import LoadedPolicy
 from aff.gateway.domain.ports.system import Clock, IdGenerator
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
 from aff.gateway.domain.services.decision_combiner import combine
-from aff.gateway.domain.services.risk_scorer import COUNTERPARTY_FIELD, RiskContext, score
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Decision, Effect
-from aff.gateway.domain.value_objects.enums import IntentStatus, Simulation
+from aff.gateway.domain.value_objects.enums import IntentStatus
 from aff.gateway.domain.value_objects.preview import Preview
 from aff.shared.ids import IdPrefix
 from aff.shared.jsontypes import JsonObject, JsonValue
@@ -116,26 +117,31 @@ class PreviewIntent:
                 await uow.commit()
             raise
 
-        policy_decision = evaluate(self._policies.current, action, ctx.agent_id, params)
+        active = self._policies.active
+        async with self._uow(read_only=True) as uow:
+            policy_decision = await self._evaluate(uow, active, action, ctx, params)
         # Deny политики окончательный: dry run у цели даже не запрашивается, и агент ничего
         # не узнаёт о её состоянии.
         simulation = (
             None
             if policy_decision.effect is Effect.DENY
-            else await self._simulate(connector, spec, params)
+            else await simulate(connector, spec, params)
         )
         async with self._uow() as uow:
+            if simulation is not None:
+                # Повторно под блокировкой записи: за время симуляции лимит могла занять
+                # другая заявка.
+                policy_decision = await self._evaluate(uow, active, action, ctx, params)
             # Метка проверяется при создании заявки: параметры заявки, созданной до чтения,
-            # инъекция выбрать не могла (их хэш связан с токеном).
+            # инъекция выбрать не могла (их хеш связан с токеном).
             tainted_by = await self._taint.sources(uow, ctx)
-            decision = combine(policy_decision, spec, simulation or NOT_SIMULATED, tainted_by)
-            seen = await self._counterparty_seen(uow, spec, params)
-            risk = score(
-                spec, params, simulation or NOT_SIMULATED, RiskContext(counterparty_seen=seen)
-            )
+            simulated = simulation or NOT_SIMULATED
+            risk = await assess(uow, spec, params, simulated)
+            high_risk = risk.level if active.policy.needs_human_at(risk.level) else None
+            decision = combine(policy_decision, spec, simulated, tainted_by, high_risk)
             now = self._clock.now()
             pending = decision.effect is Effect.REQUIRE_APPROVAL
-            if pending and await uow.intents.count_pending(ctx.agent_id, now) >= self._max_pending:
+            if pending and await self._pending(uow, ctx.agent_id, now) >= self._max_pending:
                 await self._audit.agent_request(
                     uow,
                     ctx,
@@ -170,6 +176,7 @@ class PreviewIntent:
                 uow,
                 ctx,
                 intent,
+                active,
                 policy_decision,
                 simulation,
                 token_data=(token_event_data(token) if token is not None else None),
@@ -183,21 +190,30 @@ class PreviewIntent:
         issued = self._tokens.present(token, intent) if token is not None else None
         return IntentResult(intent, issued, spec.agent_fields)
 
+    async def _pending(self, uow: UnitOfWork, agent_id: str, now: datetime) -> int:
+        reset_at = await self._policies.pending_reset_at(uow)
+        return await uow.intents.count_pending(agent_id, now, reset_at)
+
+    async def _evaluate(
+        self,
+        uow: UnitOfWork,
+        active: LoadedPolicy,
+        action: ActionName,
+        ctx: AgentContext,
+        params: JsonObject,
+    ) -> Decision:
+        usage = await self._policies.usage(
+            uow, active.policy, action, ctx.agent_id, params, self._clock.now()
+        )
+        return evaluate(active.policy, action, ctx.agent_id, params, usage)
+
     @staticmethod
     def _preview(spec: ActionSpec, simulation: SimulationResult | None) -> Preview:
         if simulation is None:
             return Preview(
                 spec.simulation, spec.reversibility, would_succeed=False, error=NOT_SIMULATED_ERROR
             )
-        return Preview(
-            simulation=spec.simulation,
-            reversibility=spec.reversibility,
-            would_succeed=simulation.would_succeed,
-            before=simulation.before,
-            after=simulation.after,
-            diff=simulation.diff,
-            error=simulation.error,
-        )
+        return preview_of(spec, simulation)
 
     def _resolve(
         self, raw: str
@@ -223,34 +239,12 @@ class PreviewIntent:
             )
             await uow.commit()
 
-    @staticmethod
-    async def _simulate(
-        connector: ConnectorPort, spec: ActionSpec, params: JsonObject
-    ) -> SimulationResult:
-        if spec.simulation is Simulation.NONE:
-            # Не fail-open: combine() поднимает `simulation: none` минимум до require_approval.
-            return SimulationResult(ok=True, would_succeed=True)
-        try:
-            return await connector.simulate(spec, params)
-        except Exception as exc:
-            # Fail closed: любой дефект коннектора — проваленный shadow run, то есть deny.
-            return SimulationResult.failed(f"simulation_error:{type(exc).__name__}")
-
-    @staticmethod
-    async def _counterparty_seen(
-        uow: UnitOfWork, spec: ActionSpec, params: JsonObject
-    ) -> bool | None:
-        field = spec.hint(COUNTERPARTY_FIELD)
-        value = params.get(field) if field else None
-        if field is None or not isinstance(value, str):
-            return None
-        return await uow.operations.has_executed(spec.name, field, value)
-
     async def _record(
         self,
         uow: UnitOfWork,
         ctx: AgentContext,
         intent: Intent,
+        active: LoadedPolicy,
         policy_decision: Decision,
         simulation: SimulationResult | None,
         *,
@@ -280,6 +274,7 @@ class PreviewIntent:
             GATEWAY_ACTOR,
             {
                 "params_hash": str(intent.params_hash),
+                "policy_sha256": active.sha256,
                 "policy": decision_data(policy_decision),
                 "decision": decision_data(intent.decision),
                 "risk": {"score": intent.risk.score, "level": str(intent.risk.level)},

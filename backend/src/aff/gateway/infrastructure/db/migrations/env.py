@@ -18,7 +18,7 @@ def _url() -> str:
     url = context.config.get_main_option("sqlalchemy.url")
     if url:
         return url
-    return sync_url(os.environ.get("GATEWAY_DATABASE_URL", DEFAULT_URL))
+    return sync_url(os.environ.get("GATEWAY_DATABASE_URL") or DEFAULT_URL)
 
 
 def _manual_transactions(dbapi_connection: Any, _record: Any) -> None:

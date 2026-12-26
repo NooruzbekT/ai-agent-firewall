@@ -8,12 +8,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aff.gateway.application.intents.preview import invalid_fields
-from aff.gateway.domain.errors import DomainError, ErrorCode, field_errors
+from aff.gateway.domain.errors import DomainError, ErrorCode, RateLimitedError, field_errors
 from aff.gateway.presentation.http.deps import audit_rejected_call
 from aff.gateway.presentation.http.middleware import REQUEST_ID_HEADER, request_id_of
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.gateway.presentation.http.schemas.errors import ErrorBody, ErrorView
-from aff.shared.logging import get_logger
+from aff.shared.logging import get_logger, log_context
 
 _log = get_logger(__name__)
 INTERNAL_ERROR = "internal_error"
@@ -37,6 +37,7 @@ STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.TOKEN_REVOKED: 409,
     ErrorCode.PARAMS_MISMATCH: 409,
     ErrorCode.POLICY_CHANGED: 409,
+    ErrorCode.PREVIEW_CHANGED: 409,
     ErrorCode.INVALID_STATE: 409,
     ErrorCode.IRREVERSIBLE: 409,
     ErrorCode.STATE_CHANGED: 409,
@@ -44,6 +45,9 @@ STATUS: Final[dict[ErrorCode, int]] = {
     ErrorCode.UPSTREAM_ERROR: 502,
     ErrorCode.DEMO_MODE_DISABLED: 403,
     ErrorCode.TOO_MANY_PENDING: 429,
+    ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.STORAGE_BUSY: 503,
+    ErrorCode.RECORD_DAMAGED: 409,
 }
 
 
@@ -66,7 +70,10 @@ def error_response(
 
 
 async def _domain(request: Request, exc: DomainError) -> JSONResponse:
-    return error_response(request, STATUS[exc.code], str(exc.code), exc.message, exc.details)
+    response = error_response(request, STATUS[exc.code], str(exc.code), exc.message, exc.details)
+    if isinstance(exc, RateLimitedError):
+        response.headers["Retry-After"] = str(exc.retry_after)
+    return response
 
 
 async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -89,13 +96,14 @@ async def _http(request: Request, exc: StarletteHTTPException) -> JSONResponse:
 
 
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-    request_id = request_id_of(request.scope)
-    _log.exception("unhandled_error", path=request.url.path, request_id=request_id)
-    try:
-        await audit_rejected_call(request, INTERNAL_ERROR, {})
-    except Exception:
-        # Сбой часто в самой БД: ответ 500 важнее записи в аудит.
-        _log.exception("unhandled_error_not_audited", request_id=request_id)
+    # Обработчик работает снаружи RequestIdMiddleware: его контекст лога уже снят.
+    with log_context(request_id=request_id_of(request.scope)):
+        _log.exception("unhandled_error", path=request.url.path)
+        try:
+            await audit_rejected_call(request, INTERNAL_ERROR, {})
+        except Exception:
+            # Сбой часто в самой БД: ответ 500 важнее записи в аудит.
+            _log.exception("unhandled_error_not_audited")
     return error_response(request, 500, INTERNAL_ERROR, "Internal server error")
 
 

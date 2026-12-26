@@ -13,6 +13,7 @@ from aff.shared.jsontypes import JsonObject, JsonValue
 class GatewayReply:
     status: int
     body: JsonValue
+    retry_after: int | None = None
 
     @property
     def ok(self) -> bool:

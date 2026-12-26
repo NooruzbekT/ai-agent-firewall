@@ -23,7 +23,7 @@ class RiskWeights:
     large_amount: Decimal = Decimal(1000)
     large_amount_points: int = 15
     very_large_amount: Decimal = Decimal(5000)
-    very_large_amount_points: int = 10
+    very_large_amount_points: int = 35
     new_counterparty_points: int = 15
     irreversible_points: int = 30
     no_simulation_points: int = 20

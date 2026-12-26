@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import FastAPI, Header, Request, Response
@@ -12,21 +13,29 @@ INVENTORY_KEY = "inventory-test-key"
 ITEM = "ITM-1"
 INITIAL = {"id": ITEM, "name": "Болт M8", "qty": 40, "location": "A-1"}
 
+type Price = Callable[[Decimal], object]
+
 
 class ItemPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     qty: int | None = Field(default=None, ge=0)
     location: str | None = None
+    price: Decimal | None = Field(default=None, ge=0)
 
 
 def _error(status: int, code: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": code}}, status_code=status)
 
 
-def create_inventory(api_key: str = INVENTORY_KEY) -> FastAPI:
-    """Система, о которой ядро шлюза ничего не знает: склад с GET/PATCH /items/{id}."""
+def create_inventory(api_key: str = INVENTORY_KEY, *, price: Price | None = None) -> FastAPI:
+    """Склад с GET/PATCH /items/{id}, не известный ядру шлюза.
+
+    `price` — вид, в котором цена хранится и отдаётся; без него цены у товара нет.
+    """
     items: dict[str, dict[str, Any]] = {ITEM: dict(INITIAL)}
+    if price is not None:
+        items[ITEM]["price"] = price(Decimal("10"))
     replies: dict[str, dict[str, Any]] = {}
     app = FastAPI()
 
@@ -63,6 +72,8 @@ def create_inventory(api_key: str = INVENTORY_KEY) -> FastAPI:
         changes = patch.model_dump(exclude_none=True)
         if not changes:
             return _error(422, "nothing_to_update")
+        if price is not None and "price" in changes:
+            changes["price"] = price(changes["price"])
         previous = {name: item[name] for name in changes}
         item.update(changes)
         reply = {"item": dict(item), "previous": previous}

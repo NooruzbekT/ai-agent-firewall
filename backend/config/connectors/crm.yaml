@@ -7,15 +7,15 @@ resources:
     path: /customers
     description: Клиенты
     agent_fields: [id, name, tier, notes, deleted_at]
-    # прочитавший эти поля сеанс агента помечается (taint)
+    # После чтения этих полей новые заявки сеанса решает человек, а откат агенту закрыт.
     untrusted_fields: [name, notes]
 actions:
   update_customer:
     description: Изменение контактов и уровня клиента
     schema:
       customer_id: str
-      email: str?
-      phone: str?
+      email: email?
+      phone: phone?
       tier: enum(standard|gold|platinum)?
     simulation: snapshot
     reversibility: compensatable
@@ -29,7 +29,7 @@ actions:
         path: "/customers/{customer_id}"
         body_from: response.previous
   delete_customer:
-    description: Удаление клиента (мягкое)
+    description: Удаление клиента, можно восстановить
     schema:
       customer_id: str
     simulation: snapshot
@@ -41,7 +41,7 @@ actions:
       after: {set: {deleted_at: "<execution time>"}}
       compensation: {method: POST, path: "/customers/{customer_id}/restore"}
   export_customers:
-    description: Выгрузка клиентов во внешний адрес
+    description: Выгрузка клиентов
     schema:
       destination: str
       fields: list[enum(id|name|email|phone|tier|notes)]

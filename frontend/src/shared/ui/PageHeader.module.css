@@ -3,7 +3,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--sp-4);
-  margin-bottom: var(--sp-5);
+  margin-bottom: 20px;
 }
 
 .text {
@@ -21,4 +21,10 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+
+@media (width < 900px) {
+  .header {
+    flex-wrap: wrap;
+  }
 }

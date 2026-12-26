@@ -26,8 +26,9 @@ class SessionTaint:
             return
         now = self._clock.now()
         merged = sorted({*await self._active(uow, ctx, now), *sources})
-        value = {"sources": merged, "until": (now + self._ttl).isoformat()}
-        await uow.kv.set(_key(ctx), json.dumps(value))
+        until = now + self._ttl
+        value = {"sources": merged, "until": until.isoformat()}
+        await uow.kv.set(_key(ctx), json.dumps(value), expires_at=until)
 
     async def sources(self, uow: UnitOfWork, ctx: AgentContext) -> tuple[str, ...]:
         return await self._active(uow, ctx, self._clock.now())

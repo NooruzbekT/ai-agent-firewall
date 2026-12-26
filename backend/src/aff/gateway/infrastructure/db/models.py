@@ -23,9 +23,10 @@ class Base(DeclarativeBase):
 class IntentRow(Base):
     __tablename__ = "intents"
     __table_args__ = (
-        Index("ix_intents_status", "status"),
-        Index("ix_intents_created_at", "created_at"),
-        Index("ix_intents_expires_at", "expires_at"),
+        Index("ix_intents_status_expires_at", "status", "expires_at"),
+        Index("ix_intents_agent_id_status", "agent_id", "status"),
+        Index("ix_intents_action_agent_id", "action", "agent_id"),
+        Index("ix_intents_decided_at", "decided_at"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -63,7 +64,7 @@ class TokenRow(Base):
 class OperationRow(Base):
     __tablename__ = "operations"
     __table_args__ = (
-        Index("ix_operations_status", "status"),
+        Index("ix_operations_status_updated_at", "status", "updated_at"),
         Index("ix_operations_action", "action"),
     )
 
@@ -79,6 +80,11 @@ class OperationRow(Base):
     executed_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     rolled_back_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime())
+    reconcile_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    reconcile_next_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    reconcile_stopped_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    reconcile_blocked_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    reconcile_closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
 
 
 class AuditRow(Base):
@@ -109,10 +115,28 @@ class TelegramMessageRow(Base):
     intent_id: Mapped[str] = mapped_column(ForeignKey("intents.id"), primary_key=True)
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     message_id: Mapped[int] = mapped_column(BigInteger)
+    # Состояние заявки и операции, которое показывает карточка; пусто — её пора перерисовать.
+    shown: Mapped[str] = mapped_column(String(96), server_default="")
+    remind_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+    reminder_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class TelegramAlertRow(Base):
+    __tablename__ = "telegram_alerts"
+    __table_args__ = (Index("ix_telegram_alerts_status", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(16))
+    payload_json: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime())
 
 
 class KeyValueRow(Base):
     __tablename__ = "kv"
+    __table_args__ = (Index("ix_kv_expires_at", "expires_at"),)
 
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime())

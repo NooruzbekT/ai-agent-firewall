@@ -1,4 +1,5 @@
 import type { KeyboardEvent, ReactNode } from "react";
+import { cn } from "@/shared/lib";
 import styles from "./Tabs.module.css";
 
 interface Props<T extends string> {
@@ -6,18 +7,33 @@ interface Props<T extends string> {
   onChange: (value: T) => void;
   items: { value: T; label: ReactNode }[];
   label: string;
+  variant?: "box" | "underline";
 }
 
-export function Tabs<T extends string>({ value, onChange, items, label }: Props<T>) {
+export function Tabs<T extends string>({
+  value,
+  onChange,
+  items,
+  label,
+  variant = "box",
+}: Props<T>) {
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     const at = items.findIndex((i) => i.value === value);
     const step = event.key === "ArrowRight" ? 1 : -1;
-    const next = items[(at + step + items.length) % items.length];
-    if (next) onChange(next.value);
+    const index = (at + step + items.length) % items.length;
+    const next = items[index];
+    if (!next) return;
+    onChange(next.value);
+    event.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")[index]?.focus();
   }
   return (
-    <div className={styles.list} role="tablist" aria-label={label} onKeyDown={onKey}>
+    <div
+      className={cn(styles.list, styles[variant])}
+      role="tablist"
+      aria-label={label}
+      onKeyDown={onKey}
+    >
       {items.map((item) => (
         <button
           key={item.value}

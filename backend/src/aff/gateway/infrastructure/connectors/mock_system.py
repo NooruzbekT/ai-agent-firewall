@@ -20,8 +20,8 @@ SECURITY_PAGE = 100
 class MockSystemClient:
     """Системные маршруты демо-моков (`/_security-events`, `/_chaos`, `/_reset`).
 
-    У реальных API их нет, поэтому коннекторы открывают их, только если манифест объявляет
-    `demo_controls` (или, для кодовых коннекторов, если те написаны под мок).
+    У реальных API их нет: коннектор по манифесту открывает их только при `demo_controls`,
+    кодовый — если написан под мок.
     """
 
     def __init__(self, connector: str, client: ConnectorHttpClient) -> None:

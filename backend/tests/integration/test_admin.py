@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.integration.conftest import AGENT_KEY, TRANSFER, Gateway, GatewayFactory
+from aff.shared.crypto import sha256_hex
+from tests.integration.conftest import AGENT_KEY, CONFIG, TRANSFER, Gateway, GatewayFactory
 
 BIG_TRANSFER = {**TRANSFER, "amount": "2000.00"}
 
@@ -62,7 +64,7 @@ async def test_risky_operation_requires_approval(gateway: Gateway) -> None:
     assert gateway.notifier.decided == [intent_id]
 
     polled = (await gateway.client.get(f"/v1/intents/{intent_id}")).json()
-    # Та же сумма в другой записи всё равно совпадает с одобренными params.
+    # Та же сумма в другой записи совпадает с одобренной.
     params = {**BIG_TRANSFER, "amount": "2000"}
     executed = await gateway.execute(intent_id, polled["token"], "bank.transfer", params)
     assert executed.status_code == 200
@@ -171,9 +173,11 @@ async def test_audit_verify(gateway: Gateway) -> None:
     verify = (await gateway.operator.get("/admin/audit/verify")).json()
     assert verify == {
         "valid": True,
-        "checked": len(await gateway.audit()),
+        "checked": len(await gateway.journal()),
         "broken_at": None,
         "anchor_mismatch": False,
+        "state_checked": 1,
+        "state_mismatches": [],
     }
 
 
@@ -222,24 +226,118 @@ async def test_policy_reload(gateway: Gateway) -> None:
     assert {e.actor for e in reloads} == {"web:admin"}
 
 
+@pytest.mark.parametrize("action", ["bank.tranfer", "bnak.*"])
+async def test_misspelt_action_keeps_the_previous_policy(gateway: Gateway, action: str) -> None:
+    gateway.policies_path.write_text(
+        "default_effect: require_approval\nrules:\n"
+        f"  - {{id: freeze, action: '{action}', effect: deny}}\n",
+        encoding="utf-8",
+    )
+
+    refused = await gateway.operator.post("/admin/policies/reload")
+
+    assert (refused.status_code, code(refused)) == (422, "validation_error")
+    error = refused.json()["error"]["details"]["error"]
+    assert f"rule freeze: no connector action matches '{action}'" in error
+    rules = (await gateway.operator.get("/admin/policies")).json()["rules"]
+    assert "transfer-hard-limit" in [r["id"] for r in rules]
+
+
+@pytest.mark.parametrize(
+    ("right", "wrong", "action", "params"),
+    [
+        ("field: to_account", "field: to_acount", "bank.transfer", {"to_account": "ACC-9999"}),
+        ("field: amount, op: gt, value: 10000", "field: amuont, op: gt, value: 10000", "", {}),
+        ("field: destination", "field: destnation", "", {}),
+        ("value: [email, phone]", "value: [emial, phone]", "", {}),
+    ],
+    ids=["recipient", "hard-limit", "export", "enum-value"],
+)
+async def test_misspelt_condition_keeps_the_ban(
+    gateway: Gateway, right: str, wrong: str, action: str, params: dict[str, str]
+) -> None:
+    raw = gateway.policies_path.read_text(encoding="utf-8")
+    assert raw.count(right) == 1
+    gateway.policies_path.write_text(raw.replace(right, wrong), encoding="utf-8")
+
+    refused = await gateway.operator.post("/admin/policies/reload")
+
+    assert (refused.status_code, code(refused)) == (422, "validation_error")
+    if action:
+        intent = (await gateway.preview(action, {**TRANSFER, **params})).json()["intent"]
+        assert intent["status"] == "denied"
+
+
+async def test_misspelt_action_stops_the_startup(
+    make_gateway: GatewayFactory, tmp_path: Path
+) -> None:
+    policies = tmp_path / "misspelt.yaml"
+    policies.write_text(
+        "rules: [{id: freeze, action: bank.tranfer, effect: deny}]", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=r"rule freeze: no connector action matches"):
+        await make_gateway(policies_path=policies)
+
+
+async def test_rule_of_a_revoked_agent_is_a_warning(gateway: Gateway) -> None:
+    raw = gateway.policies_path.read_text(encoding="utf-8")
+    rule = "rules:\n  - {id: ban, action: '*', effect: deny, agents: [demo-agent, leaked]}\n"
+    gateway.policies_path.write_text(raw.replace("rules:\n", rule), encoding="utf-8")
+
+    reloaded = await gateway.operator.post("/admin/policies/reload")
+
+    assert reloaded.status_code == 200
+    assert reloaded.json()["warnings"] == ["rule ban: agent 'leaked' has no API key"]
+    shown = (await gateway.operator.get("/admin/policies")).json()
+    assert shown["warnings"] == reloaded.json()["warnings"]
+
+
 async def test_policy_reload_reports_warnings(gateway: Gateway) -> None:
     gateway.policies_path.write_text(
         "reads: [{resource: bank.accounts}]\n"
         "rules:\n"
-        "  - id: colour\n"
+        "  - id: memo\n"
         "    action: bank.transfer\n"
         "    effect: deny\n"
-        "    conditions: [{field: colour, op: eq, value: red}]\n",
+        "    conditions: [{field: memo, op: eq, value: red}]\n",
         encoding="utf-8",
     )
     reloaded = (await gateway.operator.post("/admin/policies/reload")).json()
 
-    assert reloaded["warnings"] == ["rule colour: field 'colour' is not in bank.transfer schema"]
+    assert reloaded["warnings"] == [
+        "rule memo: field 'memo' is optional in bank.transfer;"
+        " the condition does not fire when it is omitted"
+    ]
     assert (await gateway.operator.get("/admin/policies")).json()["warnings"] == reloaded[
         "warnings"
     ]
     record = next(r.event for r in await gateway.audit() if str(r.event.event) == "policy_reloaded")
-    assert record.data == {"ok": True, "rules": 1, "warnings": reloaded["warnings"]}
+    assert record.data == {
+        "ok": True,
+        "sha256": reloaded["sha256"],
+        "previous_sha256": sha256_hex((CONFIG / "policies.yaml").read_text(encoding="utf-8")),
+        "rules": 1,
+        "warnings": reloaded["warnings"],
+    }
+
+
+async def test_journal_names_the_policy_behind_each_decision(gateway: Gateway) -> None:
+    active = (await gateway.operator.get("/admin/policies")).json()
+    assert active["sha256"] == sha256_hex(active["raw"])
+    intent = (await gateway.preview("bank.transfer", TRANSFER)).json()["intent"]
+
+    journal = await gateway.journal()
+
+    first = journal[0].event
+    assert (str(first.event), first.actor) == ("policy_reloaded", "gateway")
+    assert (first.data["reason"], first.data["sha256"]) == ("startup", active["sha256"])
+    (evaluated,) = [
+        r.event
+        for r in journal
+        if r.event.intent_id == intent["id"] and str(r.event.event) == "policy_evaluated"
+    ]
+    assert evaluated.data["policy_sha256"] == active["sha256"]
 
 
 async def test_connectors_status(gateway: Gateway) -> None:
@@ -280,6 +378,20 @@ async def test_connectors_status(gateway: Gateway) -> None:
     assert items["bank"]["healthy"]
 
 
+async def test_failing_system_is_unhealthy_on_every_screen(gateway: Gateway) -> None:
+    await gateway.operator.post("/admin/chaos/bank", json={"mode": "error_500"})
+
+    connectors = (await gateway.operator.get("/admin/connectors")).json()["items"]
+    resources = (await gateway.operator.get("/admin/summary")).json()["resources"]
+
+    shown = {c["name"]: (c["healthy"], c["error"]) for c in connectors}
+    assert shown["crm"] == (True, None)
+    assert shown["bank"][0] is False
+    assert {r["connector"]: r["error"] for r in resources} == {
+        name: error for name, (_, error) in shown.items()
+    }
+
+
 async def test_chaos_and_reset(gateway: Gateway) -> None:
     initial = await gateway.mock_state(gateway.bank)
     body = (await gateway.preview("bank.transfer", TRANSFER)).json()
@@ -306,7 +418,8 @@ async def test_chaos_and_reset(gateway: Gateway) -> None:
     }
     assert demo["chaos_changed"].data == {"connector": "bank", "mode": "error_500", "ok": True}
     assert demo["demo_reset"].data == {
-        "results": [{"connector": "bank", "error": None}, {"connector": "crm", "error": None}]
+        "results": [{"connector": "bank", "error": None}, {"connector": "crm", "error": None}],
+        "limits_reset": ["bank", "crm"],
     }
     assert {e.actor for e in demo.values()} == {"web:admin"}
 
@@ -368,10 +481,10 @@ async def test_summary(gateway: Gateway) -> None:
     assert counters["intents"]["rolled_back"] == 0
     assert counters["operations"]["executed"] == 0
     assert summary["audit_valid"] is True
-    assert summary["audit_checked"] == len(await gateway.audit())
+    assert summary["audit_checked"] == len(await gateway.journal())
     await gateway.preview("bank.transfer", TRANSFER)
     again = (await gateway.operator.get("/admin/summary")).json()
-    assert (again["audit_valid"], again["audit_checked"]) == (True, len(await gateway.audit()))
+    assert (again["audit_valid"], again["audit_checked"]) == (True, len(await gateway.journal()))
     resources = {(r["connector"], r["resource"]): r for r in summary["resources"]}
     accounts = resources[("bank", "accounts")]["data"]["items"]
     assert {a["id"] for a in accounts} >= {"ACC-1001", "ACC-1002"}

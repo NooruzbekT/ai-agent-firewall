@@ -1,0 +1,18 @@
+.metrics {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.number {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.note {
+  color: var(--muted);
+}
+
+.fatigue {
+  margin-top: var(--sp-1);
+  color: var(--approval-ink);
+}

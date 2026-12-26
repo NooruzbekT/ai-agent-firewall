@@ -1,0 +1,14 @@
+.text,
+.hint {
+  max-width: 76ch;
+}
+
+.quote {
+  margin-top: 10px;
+}
+
+.hint {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}

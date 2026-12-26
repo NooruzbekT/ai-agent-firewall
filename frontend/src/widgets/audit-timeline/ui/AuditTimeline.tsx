@@ -1,92 +1,93 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
-import {
-  AuditEventBadge,
-  auditQueries,
-  type AuditEvent,
-  type AuditFilter,
-} from "@/entities/audit-event";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { useLocation } from "react-router";
+import { auditQueries, type AuditFilter } from "@/entities/audit-event";
+import { useResourceNames } from "@/entities/summary";
 import { routes } from "@/shared/config";
-import { formatDateTime, isFresh, shortId, useMountedAt, useNow } from "@/shared/lib";
-import { Button, EmptyState, ErrorState, JsonView, Panel, Skeleton } from "@/shared/ui";
+import { useMountedAt } from "@/shared/lib";
+import { Button, DamagedNotice, EmptyState, ErrorState, Panel, Skeleton } from "@/shared/ui";
+import { byDay } from "../model/days";
 import styles from "./AuditTimeline.module.css";
-
-function EventRow({ event, fresh }: { event: AuditEvent; fresh: boolean }) {
-  return (
-    <li className={styles.event} data-fresh={fresh}>
-      <details>
-        <summary className={styles.summary}>
-          <span className={styles.seq}>{event.seq}</span>
-          <time className={styles.time} dateTime={event.ts}>
-            {formatDateTime(event.ts)}
-          </time>
-          <span>
-            <AuditEventBadge event={event.event} />
-          </span>
-          <span className={styles.refs}>
-            <span>{event.actor}</span>
-            {event.intent_id && (
-              <Link
-                className={styles.ref}
-                to={routes.intent(event.intent_id)}
-                onClick={(e) => e.stopPropagation()}
-                viewTransition
-              >
-                заявка {shortId(event.intent_id)}
-              </Link>
-            )}
-            {event.operation_id && (
-              <span className={styles.ref}>операция {shortId(event.operation_id)}</span>
-            )}
-          </span>
-          <span className={styles.hash} title={event.hash}>
-            {shortId(event.hash, 10)}
-          </span>
-        </summary>
-        <div className={styles.details}>
-          {Object.keys(event.data).length > 0 && <JsonView value={event.data} maxHeight={320} />}
-          <div className={styles.chain}>
-            <span>prev {event.prev_hash}</span>
-            <span>hash {event.hash}</span>
-            {event.request_id && <span>request {event.request_id}</span>}
-          </div>
-        </div>
-      </details>
-    </li>
-  );
-}
+import { EventRow } from "./EventRow";
 
 interface Props {
   filter: AuditFilter;
-  title?: string;
-  actions?: React.ReactNode;
+  title?: ReactNode;
+  actions?: ReactNode;
+  onResetFilter?: () => void;
 }
 
-export function AuditTimeline({ filter, title = "События", actions }: Props) {
-  const query = useInfiniteQuery(auditQueries.list(filter));
-  const now = useNow();
+export function AuditTimeline({ filter, title, actions, onResetFilter }: Props) {
+  const client = useQueryClient();
+  const { pathname } = useLocation();
+  const options = auditQueries.list(filter);
+  const query = useInfiniteQuery({
+    ...options,
+    refetchOnWindowFocus: ({ state }) => (state.data?.pages.length ?? 0) <= 1,
+  });
+  const names = useResourceNames();
   const since = useMountedAt();
   const events = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const damaged = query.data?.pages.flatMap((page) => page.damaged) ?? [];
+  const paused = (query.data?.pages.length ?? 0) > 1;
+
+  function showNew() {
+    client.setQueryData(options.queryKey, (old) =>
+      old ? { pages: old.pages.slice(0, 1), pageParams: old.pageParams.slice(0, 1) } : old,
+    );
+    void query.refetch();
+  }
 
   return (
-    <Panel title={title} actions={actions} flush>
+    <Panel title={title} actions={actions} flush aria-label="Журнал">
       {query.isPending ? (
         <Skeleton lines={8} />
-      ) : query.isError ? (
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      ) : events.length === 0 ? (
-        <EmptyState title="Событий нет" />
+      ) : !query.data ? (
+        <ErrorState
+          title="Журнал не загрузился"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
+      ) : events.length === 0 && damaged.length === 0 ? (
+        onResetFilter ? (
+          <EmptyState
+            title="По этому фильтру записей нет"
+            action={<Button onClick={onResetFilter}>Сбросить фильтр</Button>}
+          />
+        ) : (
+          <EmptyState title="Записей ещё нет" />
+        )
       ) : (
         <>
-          <ol className={styles.list} aria-label="Журнал">
-            {events.map((event) => (
-              <EventRow key={event.id} event={event} fresh={isFresh(event.ts, now, since)} />
-            ))}
-          </ol>
+          <DamagedNotice ids={damaged} inset />
+          {paused && (
+            <div className={styles.paused} role="status">
+              Пока открыты ранние записи, новые не добавляются.
+              <Button size="small" onClick={showNew}>
+                Показать новые записи
+              </Button>
+            </div>
+          )}
+          {byDay(events).map((day) => (
+            <section key={day.title} aria-label={day.title}>
+              <h3 className={styles.day}>{day.title}</h3>
+              <ol className={styles.list}>
+                {day.events.map((event) => (
+                  <EventRow
+                    key={event.id}
+                    event={event}
+                    names={names}
+                    since={since}
+                    linked={pathname !== routes.intent(event.intent_id ?? "")}
+                  />
+                ))}
+              </ol>
+            </section>
+          ))}
           {query.hasNextPage && (
             <div className={styles.more}>
               <Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-                Показать ещё
+                Показать более ранние
               </Button>
             </div>
           )}

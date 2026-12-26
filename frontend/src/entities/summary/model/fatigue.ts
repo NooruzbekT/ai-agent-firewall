@@ -1,7 +1,6 @@
 import type { ApprovalStats } from "./types";
 
-// Признаки усталости от одобрений (AWS Agentic AI Lens, AGENTSEC07): человек одобряет почти
-// всё и решает за секунды — подтверждение перестаёт быть проверкой.
+// Усталость от одобрений (AWS Agentic AI Lens, AGENTSEC07): одобряют почти всё и за секунды.
 const RATE_THRESHOLD = 0.9;
 const FAST_DECISION_SECONDS = 10;
 const MIN_DECISIONS = 5;

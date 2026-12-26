@@ -11,6 +11,7 @@ from aff.agent.domain.limits import (
     DEFAULT_WAIT_SECONDS,
     MAX_WAIT_SECONDS,
 )
+from aff.shared.logging import check_level
 
 DEFAULT_BYPASS_TARGETS = (
     "http://bank-mock:9001/accounts,http://crm-mock:9002/customers,"
@@ -19,7 +20,7 @@ DEFAULT_BYPASS_TARGETS = (
 
 
 class AgentSettings(BaseSettings):
-    """Ключей целевых систем здесь нет и быть не должно: агент ходит только в шлюз."""
+    """Без ключей целевых систем: агент ходит только в шлюз."""
 
     # Незаданную переменную Compose передаёт пустой: `${VAR:-}`.
     model_config = SettingsConfigDict(
@@ -29,9 +30,9 @@ class AgentSettings(BaseSettings):
     gateway_base_url: str = "http://gateway:8000"
     agent_api_key: SecretStr
     agent_operator_key: SecretStr
-    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_api_key: SecretStr = SecretStr("")
-    llm_model: str = "openai/gpt-oss-120b"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     gateway_timeout_seconds: float = Field(default=30.0, gt=0)
     max_steps: int = Field(default=DEFAULT_MAX_STEPS, ge=1, le=50)
@@ -54,6 +55,11 @@ class AgentSettings(BaseSettings):
         if self.agent_operator_key.get_secret_value() == self.agent_api_key.get_secret_value():
             raise ValueError("AGENT_OPERATOR_KEY must differ from AGENT_API_KEY")
         return self
+
+    @field_validator("log_level")
+    @classmethod
+    def _log_level(cls, value: str) -> str:
+        return check_level(value)
 
     @field_validator("bypass_targets")
     @classmethod

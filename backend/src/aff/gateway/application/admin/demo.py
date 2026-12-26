@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from aff.gateway.application.admin.probe import probe
 from aff.gateway.application.audit import AuditWriter
+from aff.gateway.application.policies import mark_pending_reset, mark_spending_reset
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.errors import (
     ConnectorNotFoundError,
@@ -25,11 +26,8 @@ class ResetOutcome:
 
 
 class DemoControl:
-    """Хаос и сброс демо-моков; без DEMO_MODE — отказ.
-
-    Сброс затрагивает только целевые системы: история шлюза, прежде всего аудит, только
-    дополняется.
-    """
+    """Сброс стирает данные только в моках: журнал и заявки шлюза остаются, а лимиты считаются
+    заново от отметки сброса."""
 
     def __init__(
         self,
@@ -77,12 +75,20 @@ class DemoControl:
             ResetOutcome(t.name, error is None, error)
             for t, (_, error) in zip(targets, results, strict=True)
         )
-        await self._record(
-            AuditEventType.DEMO_RESET,
-            by,
-            {"results": [{"connector": o.connector, "error": o.error} for o in outcomes]},
-            request_id,
-        )
+        data: JsonObject = {
+            "results": [{"connector": o.connector, "error": o.error} for o in outcomes],
+            "limits_reset": [o.connector for o in outcomes if o.ok],
+        }
+        async with self._uow() as uow:
+            record = await self._audit.write(
+                uow, AuditEventType.DEMO_RESET, actor=by, data=data, request_id=request_id
+            )
+            if any(o.ok for o in outcomes):
+                await mark_pending_reset(uow, record.event.ts)
+            for outcome in outcomes:
+                if outcome.ok:
+                    await mark_spending_reset(uow, outcome.connector, record.event.ts)
+            await uow.commit()
         return outcomes
 
     def _require_demo(self) -> None:

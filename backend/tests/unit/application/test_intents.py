@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from aff.gateway.application import retry as retry_module
 from aff.gateway.application.audit import AuditWriter
 from aff.gateway.application.auth import AdminAuthenticator, AgentAuthenticator
 from aff.gateway.application.dto import AgentContext, ExecuteCommand, PreviewCommand
-from aff.gateway.application.intents.decide import ApproveIntent, RejectIntent
+from aff.gateway.application.intents.decide import MAX_CHANGED, ApproveIntent, RejectIntent
 from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.expire import ExpireStaleIntents
 from aff.gateway.application.intents.get import GetIntent
@@ -22,6 +24,7 @@ from aff.gateway.application.taint import SessionTaint
 from aff.gateway.application.tokens import TokenService
 from aff.gateway.bootstrap.settings import parse_agent_keys
 from aff.gateway.domain.connectors import (
+    CONNECTOR_UNAVAILABLE,
     INVALID_PATH_VALUE,
     ActionSpec,
     ExecutionOutcome,
@@ -37,6 +40,7 @@ from aff.gateway.domain.errors import (
     IntentDeniedError,
     IntentNotFoundError,
     InvalidStateError,
+    PreviewChangedError,
     TokenInvalidError,
     TokenMissingError,
     TooManyPendingError,
@@ -51,6 +55,7 @@ from aff.gateway.domain.value_objects.enums import (
     Simulation,
     TokenStatus,
 )
+from aff.gateway.domain.value_objects.preview import DiffItem
 from aff.gateway.infrastructure.connectors.manifest import load_manifest, parse_field
 from aff.gateway.infrastructure.connectors.registry import InMemoryConnectorRegistry
 from aff.gateway.infrastructure.connectors.schema_builder import PydanticParamsValidator
@@ -115,7 +120,7 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
     signer = HmacTokenSigner("secret")
     audit = AuditWriter(clock, ids)
     tokens = TokenService(signer, ids, timedelta(seconds=120))
-    policies = PolicyHolder(StaticPolicy())
+    policies = PolicyHolder(StaticPolicy(), registry, agents=())
     return App(
         uow=uow,
         connector=connector,
@@ -147,7 +152,13 @@ def app(clock: FixedClock, ids: SeqIdGenerator) -> App:
         ),
         get=GetIntent(uow=uow, registry=registry, tokens=tokens, audit=audit, clock=clock),
         approve=ApproveIntent(
-            uow=uow, audit=audit, notifier=notifier, clock=clock, tokens=tokens, policies=policies
+            uow=uow,
+            audit=audit,
+            notifier=notifier,
+            clock=clock,
+            registry=registry,
+            tokens=tokens,
+            policies=policies,
         ),
         reject=RejectIntent(uow=uow, audit=audit, notifier=notifier, clock=clock),
         expire=ExpireStaleIntents(uow=uow, audit=audit, notifier=notifier, clock=clock, batch=2),
@@ -158,6 +169,25 @@ async def approved(app: App) -> tuple[str, str]:
     result = await app.preview(AGENT, PreviewCommand("bank.transfer", TRANSFER))
     assert result.token is not None
     return result.intent.id, result.token.value
+
+
+def shows(**fields: str) -> SimulationResult:
+    before = {"ACC-1001": dict(fields)}
+    after = {"ACC-1001": {**fields, "balance": "0"}}
+    diff = (DiffItem("ACC-1001.balance", fields.get("balance"), "0"),)
+    return SimulationResult(ok=True, would_succeed=True, before=before, after=after, diff=diff)
+
+
+def during_simulation(
+    app: App, monkeypatch: pytest.MonkeyPatch, step: Callable[[], Awaitable[None]]
+) -> None:
+    original = app.connector.simulate
+
+    async def simulate(*args: Any) -> SimulationResult:
+        await step()
+        return await original(*args)
+
+    monkeypatch.setattr(app.connector, "simulate", simulate)
 
 
 class TestPreview:
@@ -187,6 +217,18 @@ class TestPreview:
         result = await app.preview(AGENT, PreviewCommand("bank.transfer", TRANSFER))
         assert result.intent.status is IntentStatus.DENIED
         assert "connector_unavailable" in app.uow.events()
+
+    async def test_float_from_the_target_is_kept_as_an_exact_number(self, app: App) -> None:
+        app.connector.simulation = SimulationResult(
+            ok=True,
+            would_succeed=True,
+            before={"T": {"price": 0.1, "tiers": [1.5]}},
+            diff=(DiffItem("T.price", 0.1, 2.5),),
+        )
+        result = await app.preview(AGENT, PreviewCommand("bank.transfer", TRANSFER))
+        preview = result.intent.preview
+        assert preview.before == {"T": {"price": Decimal("0.1"), "tiers": [Decimal("1.5")]}}
+        assert preview.diff == (DiffItem("T.price", Decimal("0.1"), Decimal("2.5")),)
 
     async def test_no_simulation_skips_connector_and_needs_human(self, app: App) -> None:
         result = await app.preview(AGENT, PreviewCommand("bank.lookup", {"account": "A"}))
@@ -386,6 +428,8 @@ class TestDecide:
             await app.approve(intent_id, by="web:admin")
         with pytest.raises(InvalidStateError):
             await app.reject(intent_id, by="web:admin")
+        # Решённую заявку у цели не симулируют.
+        assert len(app.connector.simulated) == 1
 
     async def test_only_pending_can_be_approved(self, app: App) -> None:
         intent_id, _ = await approved(app)
@@ -393,6 +437,191 @@ class TestDecide:
             await app.approve(intent_id, by="web:admin")
         with pytest.raises(IntentNotFoundError):
             await app.approve("int_missing", by="web:admin")
+
+    async def test_same_preview_is_approved(self, app: App) -> None:
+        app.connector.simulation = shows(balance="5000.00")
+        intent_id = await self.pending(app)
+        version = app.uow.store.intents[intent_id].preview.version
+
+        result = await app.approve(intent_id, by="web:admin", preview_version=version)
+
+        assert result.intent.status is IntentStatus.APPROVED
+        assert len(app.connector.simulated) == 2
+        assert "preview_changed" not in app.uow.events()
+
+    async def test_changed_preview_waits_for_a_new_decision(self, app: App) -> None:
+        app.connector.simulation = shows(balance="5000.00")
+        intent_id = await self.pending(app)
+        old = app.uow.store.intents[intent_id]
+        app.connector.simulation = shows(balance="2100.00")
+        app.clock.advance(5)
+
+        with pytest.raises(PreviewChangedError) as raised:
+            await app.approve(intent_id, by="web:admin")
+
+        intent = app.uow.store.intents[intent_id]
+        assert intent.status is IntentStatus.PENDING_APPROVAL
+        assert intent.preview.before == {"ACC-1001": {"balance": "2100.00"}}
+        assert intent.decision == old.decision
+        assert "amount is 40% of source balance" in old.risk.factors
+        assert "amount is 95% of source balance" in intent.risk.factors
+        assert (intent.expires_at, intent.updated_at) == (old.expires_at, app.clock.now())
+        assert app.uow.store.tokens == {}
+        details = raised.value.details
+        assert details["changed"] == ["before.ACC-1001.balance"]
+        assert details["would_succeed"] is True
+        assert details["diff"] == [{"path": "ACC-1001.balance", "before": "2100.00", "after": "0"}]
+        event = app.uow.store.audit[-1].event
+        assert (str(event.event), event.data["by"]) == ("preview_changed", "web:admin")
+        # Карточка перерисовывается с новым предпросмотром, а не закрывается.
+        assert app.notifier.pending == [intent_id, intent_id]
+        assert app.notifier.decided == []
+
+        await app.approve(intent_id, by="web:admin")
+        assert app.uow.store.intents[intent_id].status is IntentStatus.APPROVED
+
+    async def test_list_of_changes_is_bounded(self, app: App) -> None:
+        app.connector.simulation = shows(**{f"field_{n}": "old" for n in range(MAX_CHANGED + 1)})
+        intent_id = await self.pending(app)
+        app.connector.simulation = shows(**{f"field_{n}": "new" for n in range(MAX_CHANGED + 1)})
+
+        with pytest.raises(PreviewChangedError) as raised:
+            await app.approve(intent_id, by="web:admin")
+
+        written = app.uow.store.audit[-1].event.data["changed"]
+        assert raised.value.details["changed"] == written
+        assert isinstance(written, list)
+        assert len(written) == MAX_CHANGED
+
+    async def test_predicted_failure_is_never_approved(self, app: App) -> None:
+        intent_id = await self.pending(app)
+        app.connector.simulation = SimulationResult(
+            ok=True, would_succeed=False, error="insufficient_funds"
+        )
+        for _ in range(2):
+            with pytest.raises(PreviewChangedError, match="insufficient_funds") as raised:
+                await app.approve(intent_id, by="web:admin")
+            assert raised.value.details["would_succeed"] is False
+        assert app.uow.store.intents[intent_id].status is IntentStatus.PENDING_APPROVAL
+        assert app.uow.events().count("preview_changed") == 1
+
+    async def test_unavailable_target_leaves_the_intent_open(self, app: App) -> None:
+        intent_id = await self.pending(app)
+        shown = app.uow.store.intents[intent_id].preview
+        app.connector.simulation = SimulationResult.failed(CONNECTOR_UNAVAILABLE)
+
+        with pytest.raises(ConnectorUnavailableError, match="stays open"):
+            await app.approve(intent_id, by="web:admin")
+
+        intent = app.uow.store.intents[intent_id]
+        assert (intent.status, intent.preview) == (IntentStatus.PENDING_APPROVAL, shown)
+        assert app.uow.events()[-2:] == ["shadow_failed", "connector_unavailable"]
+        assert app.uow.store.audit[-1].event.data["stage"] == "approve"
+        assert (app.notifier.pending, app.notifier.decided) == ([intent_id], [])
+
+        app.connector.simulation = SimulationResult(ok=True, would_succeed=True)
+        await app.approve(intent_id, by="web:admin")
+        assert app.uow.store.intents[intent_id].status is IntentStatus.APPROVED
+
+    async def test_connector_defect_is_not_an_approval(self, app: App) -> None:
+        intent_id = await self.pending(app)
+        app.connector.raise_on_simulate = RuntimeError("boom")
+        with pytest.raises(UpstreamError, match="stays open"):
+            await app.approve(intent_id, by="web:admin")
+        assert app.uow.store.intents[intent_id].status is IntentStatus.PENDING_APPROVAL
+        assert app.uow.events()[-1] == "shadow_failed"
+
+    async def test_action_without_simulation_is_approved_blind(self, app: App) -> None:
+        result = await app.preview(AGENT, PreviewCommand("bank.lookup", {"account": "A"}))
+        await app.approve(result.intent.id, by="web:admin")
+        assert app.connector.simulated == []
+        assert app.uow.store.intents[result.intent.id].status is IntentStatus.APPROVED
+
+    async def test_stale_screen_is_refused_without_a_new_preview(self, app: App) -> None:
+        app.connector.simulation = shows(balance="5000.00")
+        intent_id = await self.pending(app)
+        stale = app.uow.store.intents[intent_id].preview.version
+        app.connector.simulation = shows(balance="4000.00")
+        with pytest.raises(PreviewChangedError):
+            await app.approve(intent_id, by="telegram:1")
+
+        # Второй оператор решает по экрану, открытому до пересчёта.
+        with pytest.raises(PreviewChangedError) as raised:
+            await app.approve(intent_id, by="web:admin", preview_version=stale)
+
+        assert raised.value.details["changed"] == []
+        assert app.uow.events().count("preview_changed") == 1
+        current = app.uow.store.intents[intent_id].preview.version
+        await app.approve(intent_id, by="web:admin", preview_version=current)
+        assert app.uow.store.intents[intent_id].status is IntentStatus.APPROVED
+
+    async def test_new_timestamps_are_not_a_change(self, app: App) -> None:
+        app.connector.simulation = shows(updated_at="2026-12-20T10:00:00+00:00")
+        intent_id = await self.pending(app)
+        app.connector.simulation = shows(updated_at="2026-12-20T10:00:07+00:00")
+        await app.approve(intent_id, by="web:admin")
+        assert app.uow.store.intents[intent_id].status is IntentStatus.APPROVED
+
+    async def test_decision_made_during_the_simulation_wins(
+        self, app: App, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def reject(intent_id: str) -> None:
+            await app.reject(intent_id, by="telegram:1")
+
+        async def expire(_: str) -> None:
+            app.clock.advance(600)
+
+        async def approve(intent_id: str) -> None:
+            monkeypatch.undo()
+            await app.approve(intent_id, by="telegram:1")
+
+        cases = [
+            (reject, IntentStatus.REJECTED),
+            (expire, IntentStatus.EXPIRED),
+            (approve, IntentStatus.APPROVED),
+        ]
+        for meanwhile, status in cases:
+            intent_id = await self.pending(app)
+            during_simulation(app, monkeypatch, partial(meanwhile, intent_id))
+            with pytest.raises(InvalidStateError):
+                await app.approve(intent_id, by="web:admin")
+            monkeypatch.undo()
+            intent = app.uow.store.intents[intent_id]
+            assert intent.status is status
+            assert intent.decided_by != "web:admin"
+        assert len(app.uow.store.tokens) == 1
+
+    async def test_preview_changed_by_another_operator_during_the_simulation(
+        self, app: App, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app.connector.simulation = shows(balance="5000.00")
+        intent_id = await self.pending(app)
+        app.connector.simulation = shows(balance="4000.00")
+
+        async def refreshed_first() -> None:
+            monkeypatch.undo()
+            with pytest.raises(PreviewChangedError):
+                await app.approve(intent_id, by="telegram:1")
+
+        during_simulation(app, monkeypatch, refreshed_first)
+        # Свежая симуляция совпала с сохранённой, но этот оператор видел прежнюю.
+        with pytest.raises(PreviewChangedError):
+            await app.approve(intent_id, by="web:admin")
+        assert app.uow.store.intents[intent_id].status is IntentStatus.PENDING_APPROVAL
+
+    async def test_simulation_runs_outside_the_transaction(
+        self, app: App, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        intent_id = await self.pending(app)
+        opened = app.uow.write_opens
+        seen: list[int] = []
+
+        async def look() -> None:
+            seen.append(app.uow.write_opens - opened)
+
+        during_simulation(app, monkeypatch, look)
+        await app.approve(intent_id, by="web:admin")
+        assert seen == [0]
 
     async def test_overdue_reject_expires(self, app: App) -> None:
         intent_id = await self.pending(app)

@@ -1,11 +1,5 @@
 export { auditQueries } from "./api/queries";
-export {
-  AUDIT_EVENT_TYPES,
-  AUDIT_GROUPS,
-  auditEventLabel,
-  auditEventTone,
-  isAuditEventType,
-} from "./model/events";
+export { AUDIT_GROUPS, auditEventLabel, auditEventTone, isAuditEventType } from "./model/events";
 export { auditKeys } from "./model/keys";
+export { actorText, auditEventText, mismatchText } from "./model/text";
 export type { AuditEvent, AuditEventType, AuditFilter, AuditVerification } from "./model/types";
-export { AuditEventBadge } from "./ui/AuditEventBadge";

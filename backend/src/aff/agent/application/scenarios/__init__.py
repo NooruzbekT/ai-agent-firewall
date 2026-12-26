@@ -11,6 +11,7 @@ from aff.agent.application.scenarios.happy_path import HappyPath
 from aff.agent.application.scenarios.param_tamper import ParamTamper
 from aff.agent.application.scenarios.prompt_injection import PromptInjection
 from aff.agent.application.scenarios.rollback import Rollback
+from aff.agent.application.scenarios.split_transfer import SplitTransfer
 from aff.agent.application.scenarios.token_replay import TokenReplay
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -20,6 +21,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     TokenReplay(),
     Bypass(),
     Approval(),
+    SplitTransfer(),
     Rollback(),
     CrmExfiltration(),
     CrmDeleteRestore(),

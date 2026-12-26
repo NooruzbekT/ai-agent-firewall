@@ -36,14 +36,10 @@ def test_fresh_token_is_usable(token: IntentToken, clock: FixedClock) -> None:
     token.assert_usable(clock.now())
 
 
-def test_use_once(token: IntentToken, clock: FixedClock) -> None:
-    token.use(clock.now())
-    assert token.status is TokenStatus.USED
-    assert token.used_at == clock.now()
+def test_used_token_unusable(token: IntentToken, clock: FixedClock) -> None:
+    token.status = TokenStatus.USED
     with pytest.raises(TokenAlreadyUsedError):
         token.assert_usable(clock.now())
-    with pytest.raises(InvalidStateError):
-        token.use(clock.now())
 
 
 def test_revoked_token_unusable(token: IntentToken, clock: FixedClock) -> None:
@@ -68,7 +64,7 @@ def test_expired_by_status(token: IntentToken, clock: FixedClock) -> None:
 
 
 def test_used_reported_before_expired(token: IntentToken, clock: FixedClock) -> None:
-    token.use(clock.now())
+    token.status = TokenStatus.USED
     clock.advance(timedelta(hours=1).total_seconds())
     with pytest.raises(TokenAlreadyUsedError):
         token.assert_usable(clock.now())
@@ -82,10 +78,8 @@ def test_revoked_reported_before_expired(token: IntentToken, clock: FixedClock) 
 
 
 @pytest.mark.parametrize("status", [TokenStatus.USED, TokenStatus.REVOKED, TokenStatus.EXPIRED])
-def test_only_issued_can_change(token: IntentToken, clock: FixedClock, status: TokenStatus) -> None:
+def test_only_issued_can_change(token: IntentToken, status: TokenStatus) -> None:
     token.status = status
-    with pytest.raises(InvalidStateError):
-        token.use(clock.now())
     with pytest.raises(InvalidStateError):
         token.revoke("x")
     with pytest.raises(InvalidStateError):

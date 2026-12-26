@@ -31,9 +31,9 @@ export function ConfirmDialog({
       footer={
         <>
           <Button variant="ghost" onClick={onCancel}>
-            Отмена
+            Вернуться
           </Button>
-          <Button variant={tone} loading={loading} onClick={onConfirm} autoFocus>
+          <Button variant={tone} loading={loading} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </>

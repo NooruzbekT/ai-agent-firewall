@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 
 from aff.gateway.domain.connectors import ActionSpec, FieldSpec, FieldType, SimulationResult
+from aff.gateway.domain.policy.model import Policy
 from aff.gateway.domain.ports.connector import ResourceInfo
 from aff.gateway.domain.services.decision_combiner import (
     RULE_IRREVERSIBLE,
@@ -64,10 +65,16 @@ class TestRiskScorer:
 
     def test_balance_share_and_thresholds(self) -> None:
         risk = score(TRANSFER_SPEC, transfer("9000"), sim("10000.00"))
-        # 90% баланса -> 36, >1000 -> 15, >5000 -> 10
-        assert risk.score == 61
-        assert risk.level is RiskLevel.HIGH
+        # 90% баланса -> 36, >1000 -> 15, >5000 -> 35
+        assert risk.score == 86
+        assert risk.level is RiskLevel.CRITICAL
         assert len(risk.factors) == 3
+
+    @pytest.mark.parametrize(
+        ("amount", "points"), [("1000", 0), ("1000.01", 15), ("5000", 15), ("5000.01", 50)]
+    )
+    def test_amount_thresholds_are_exclusive(self, amount: str, points: int) -> None:
+        assert score(TRANSFER_SPEC, transfer(amount), sim("100000000.00")).score == points
 
     def test_empty_balance_counts_as_full_share(self) -> None:
         assert score(TRANSFER_SPEC, transfer("10"), sim("0.00")).score == 40
@@ -109,13 +116,12 @@ class TestAgentView:
         risk = score(TRANSFER_SPEC, transfer("9000"), sim("10000.00"))
         assert "amount is 90% of source balance" in risk.factors
 
-        assert risk.agent_score == 25
-        assert risk.agent_level is RiskLevel.MEDIUM
+        assert risk.agent_score == 50
+        assert risk.agent_level is RiskLevel.HIGH
         assert risk.factors_for_agent == ("amount above 1000", "amount above 5000")
 
     @pytest.mark.parametrize("balance", ["10000.00", "1000000.00", "0.00"])
     def test_agent_view_does_not_depend_on_the_balance(self, balance: str) -> None:
-        """Иначе подбором суммы через preview агент восстановил бы остаток."""
         risk = score(TRANSFER_SPEC, transfer("250"), sim(balance))
         assert (risk.agent_score, risk.factors_for_agent) == (0, ())
 
@@ -158,6 +164,27 @@ class TestCombiner:
         deny = Decision.deny("no", "no-account-closure")
         spec = replace(TRANSFER_SPEC, reversibility=Reversibility.IRREVERSIBLE)
         assert combine(deny, spec, sim()) == deny
+        assert combine(deny, spec, sim(), high_risk=RiskLevel.CRITICAL) == deny
+
+    def test_high_risk_only_raises_allow(self) -> None:
+        raised = combine(self.ALLOW, TRANSFER_SPEC, sim(), high_risk=RiskLevel.CRITICAL)
+        assert raised.effect is Effect.REQUIRE_APPROVAL
+        assert raised.matched_rules == ("transfer-allow", "risk:critical")
+        pending = Decision(Effect.REQUIRE_APPROVAL, ("delete-needs-human",), ("human",))
+        assert combine(pending, TRANSFER_SPEC, sim(), high_risk=RiskLevel.CRITICAL) == pending
+
+    @pytest.mark.parametrize(
+        ("threshold", "human"),
+        [
+            (RiskLevel.HIGH, [RiskLevel.HIGH, RiskLevel.CRITICAL]),
+            (RiskLevel.CRITICAL, [RiskLevel.CRITICAL]),
+            (RiskLevel.LOW, list(RiskLevel)),
+            (None, []),
+        ],
+    )
+    def test_risk_threshold(self, threshold: RiskLevel | None, human: list[RiskLevel]) -> None:
+        policy = Policy((), human_from_risk=threshold)
+        assert [level for level in RiskLevel if policy.needs_human_at(level)] == human
 
 
 class TestTaint:

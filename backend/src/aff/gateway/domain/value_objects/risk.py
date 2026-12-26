@@ -10,6 +10,10 @@ class RiskLevel(StrEnum):
     HIGH = "high"
     CRITICAL = "critical"
 
+    @property
+    def severity(self) -> int:
+        return _SEVERITY[self]
+
     @staticmethod
     def from_score(score: int) -> RiskLevel:
         if not 0 <= score <= 100:
@@ -21,6 +25,9 @@ class RiskLevel(StrEnum):
         if score < 75:
             return RiskLevel.HIGH
         return RiskLevel.CRITICAL
+
+
+_SEVERITY = {level: rank for rank, level in enumerate(RiskLevel)}
 
 
 @dataclass(frozen=True, slots=True)

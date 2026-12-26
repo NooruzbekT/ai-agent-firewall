@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from aff.gateway.application.dto import AgentContext
 from aff.gateway.application.taint import KEY_PREFIX
 from aff.gateway.domain.services.decision_combiner import RULE_TAINT_PREFIX
 from tests.integration.conftest import TRANSFER, Gateway
@@ -62,6 +63,32 @@ async def test_taint_expires(gateway: Gateway) -> None:
     gateway.clock.advance(gateway.container.settings.taint_ttl_seconds)
 
     assert (await _preview(gateway, TRANSFER))["status"] == "approved"
+
+
+async def test_repeated_read_outlives_the_cleanup(gateway: Gateway) -> None:
+    ttl = gateway.container.settings.taint_ttl_seconds
+    await _read(gateway, "/v1/read/crm/customers")
+    gateway.clock.advance(ttl - 1)
+    await _read(gateway, "/v1/read/crm/customers")
+    gateway.clock.advance(ttl - 1)
+
+    assert await gateway.container.purge_expired_keys() == 0
+    assert (await _preview(gateway, TRANSFER))["status"] == "pending_approval"
+
+    gateway.clock.advance(1)
+    assert await gateway.container.purge_expired_keys() == 1
+
+
+async def test_sources_of_all_reads_are_kept(gateway: Gateway) -> None:
+    ctx = AgentContext(agent_id="demo-agent", session="run_a")
+    async with gateway.container.uow() as uow:
+        await gateway.container.taint.mark(uow, ctx, ["mail.inbox.body"])
+        await uow.commit()
+    await _read(gateway, "/v1/read/crm/customers", RUN_A)
+
+    rule = (await _preview(gateway, TRANSFER, RUN_A))["decision"]["matched_rules"][-1]
+
+    assert rule == RULE_TAINT_PREFIX + ",".join([*SOURCES, "mail.inbox.body"])
 
 
 async def test_tainted_session_cannot_roll_back(gateway: Gateway) -> None:

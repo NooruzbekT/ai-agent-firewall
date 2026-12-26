@@ -63,7 +63,7 @@ async def item(inventory: FastAPI) -> dict[str, Any]:
 async def test_new_connector_without_core_changes(
     make_gateway: GatewayFactory, tmp_path: Path
 ) -> None:
-    """Манифест, правило политики и переменные окружения; в src/ ни строки."""
+    """Нужны только манифест, правило политики и переменные окружения."""
     assert "inventory" not in CODE_CONNECTORS
     inventory = create_inventory()
     gateway = await make_gateway(
@@ -81,7 +81,6 @@ async def test_new_connector_without_core_changes(
     tools = (await gateway.client.get("/v1/tools")).json()["tools"]
     assert "inventory__update_item" in {t["function"]["name"] for t in tools}
 
-    # Без правила новое действие закрыто политикой по умолчанию.
     denied = (await gateway.preview(ACTION, PARAMS)).json()["intent"]
     assert denied["status"] == "denied"
     with gateway.policies_path.open("a", encoding="utf-8") as policies:

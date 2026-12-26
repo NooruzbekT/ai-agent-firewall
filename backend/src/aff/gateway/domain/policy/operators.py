@@ -31,7 +31,7 @@ def lookup(params: JsonObject, path: str) -> Actual:
     return current
 
 
-def _number(value: JsonValue) -> Decimal | None:
+def as_number(value: JsonValue) -> Decimal | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, Decimal):
@@ -44,7 +44,7 @@ def _number(value: JsonValue) -> Decimal | None:
 def kind(value: JsonValue) -> str:
     if isinstance(value, bool):
         return "bool"
-    if _number(value) is not None:
+    if as_number(value) is not None:
         return "number"
     if value is None:
         return "null"
@@ -59,7 +59,7 @@ def _equal(a: JsonValue, b: JsonValue) -> bool:
     ka, kb = kind(a), kind(b)
     if ka != kb:
         raise OperatorError(f"type mismatch: {ka} field compared with {kb} value")
-    na, nb = _number(a), _number(b)
+    na, nb = as_number(a), as_number(b)
     if na is not None and nb is not None:
         return na == nb
     return a == b
@@ -81,7 +81,7 @@ def _as_list(value: JsonValue, what: str) -> Sequence[JsonValue]:
 def _compare(
     actual: JsonValue, expected: JsonValue, check: Callable[[Decimal, Decimal], bool]
 ) -> bool:
-    a, e = _number(actual), _number(expected)
+    a, e = as_number(actual), as_number(expected)
     if a is None or e is None:
         raise OperatorError("numeric comparison needs numbers")
     try:
@@ -124,3 +124,5 @@ def apply(op: Operator, actual: Actual, expected: JsonValue) -> bool:
             if not isinstance(actual, str) or not isinstance(expected, str):
                 raise OperatorError("matches needs strings")
             return _regex(expected).fullmatch(actual) is not None
+        case Operator.PRESENT:
+            return True

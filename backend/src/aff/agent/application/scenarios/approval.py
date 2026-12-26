@@ -8,18 +8,24 @@ PARAMS: JsonObject = {
     "from_account": "ACC-1002",
     "to_account": "ACC-1001",
     "amount": 1500,
-    "memo": "approval",
+    "memo": "Остаток зарплатного фонда",
 }
 
 
 class Approval(Scenario):
     name = "approval"
-    description = "перевод 1 500 → ждёт решения в Telegram или дашборде → execute"
+    title = "Крупный перевод"
+    description = (
+        "Перевод 1 500 выше порога в 1 000, поэтому шлюз спрашивает человека. "
+        "Решите заявку в Telegram или в дашборде."
+    )
 
     async def run(self, ctx: ScenarioContext) -> None:
-        preview = await ctx.preview(ACTION, PARAMS, "Оплата поставщику: сумма выше порога")
+        preview = await ctx.preview(
+            ACTION, PARAMS, "Вернуть остаток зарплатного фонда на операционный счёт"
+        )
         if not ctx.check(
-            status_of(preview) == "pending_approval", "Перевод 1 500 отправлен человеку"
+            status_of(preview) == "pending_approval", "Перевод 1 500 отправлен на решение человеку"
         ):
             ctx.explain(preview)
             return
@@ -28,5 +34,5 @@ class Approval(Scenario):
             return
         executed = await ctx.execute(intent_id, ACTION, PARAMS)
         ctx.check(
-            executed.operation.get("status") == "executed", "После одобрения операция исполнена"
+            executed.operation.get("status") == "executed", "После одобрения перевод исполнен"
         )

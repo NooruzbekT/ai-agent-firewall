@@ -2,18 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 
-from aff.agent.domain.limits import DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS
+from aff.agent.domain.limits import (
+    DEFAULT_WAIT_SECONDS,
+    MAX_WAIT_SECONDS,
+    WITHDRAW_RETRY_SECONDS,
+)
 from aff.agent.domain.ports import GatewayPort, GatewayReply, GatewayUnavailableError, TokenVault
-from aff.agent.domain.run import GatewayOutcome
+from aff.agent.domain.run import ActionLedger, GatewayOutcome
 from aff.agent.domain.tools import ToolName
 from aff.shared.jsontypes import JsonObject, JsonValue
+from aff.shared.text import valid_unicode
 
 PENDING = "pending_approval"
+EXECUTED = "executed"
 TOKEN_KEY = "token"
+GATEWAY_UNAVAILABLE = "gateway_unavailable"
 MAX_ARGS_DEPTH = 32
+CHANGING = frozenset({ToolName.PREVIEW, ToolName.EXECUTE, ToolName.CANCEL, ToolName.ROLLBACK})
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +62,7 @@ class ToolOutcome:
         return GatewayOutcome(
             http_status=status if isinstance(status, int) else None,
             error_code=self.error_code,
-            intent_id=_text(self.intent, "id"),
+            intent_id=_text(self.intent, "id") or _text(self.operation, "intent_id"),
             intent_status=_text(self.intent, "status"),
             effect=_text(decision, "effect") if isinstance(decision, Mapping) else None,
             rules=tuple(str(r) for r in rules) if isinstance(rules, list) else (),
@@ -85,30 +94,70 @@ class ToolRuntime:
         self._poll = poll_interval
         self._sleep = sleep
         self._monotonic = monotonic or (lambda: asyncio.get_running_loop().time())
+        self.ledger = ActionLedger()
 
     async def call(self, name: str, args: JsonObject) -> ToolOutcome:
         try:
             tool = ToolName(name)
         except ValueError:
             return ToolOutcome(False, {"error": "unknown_tool", "tool": name[:64]})
-        handlers: dict[ToolName, Callable[[JsonObject], Awaitable[GatewayReply]]] = {
+        handlers: dict[ToolName, Callable[[JsonObject], Coroutine[None, None, GatewayReply]]] = {
             ToolName.LIST_ACTIONS: lambda _: self._gateway.list_actions(),
             ToolName.READ: self._read,
             ToolName.PREVIEW: self._preview,
             ToolName.WAIT_FOR_APPROVAL: self._wait,
+            ToolName.STATUS: self._status,
             ToolName.EXECUTE: self._execute,
             ToolName.CANCEL: self._cancel,
             ToolName.ROLLBACK: self._rollback,
         }
         try:
-            _ensure_finite(args)
-            reply = await handlers[tool](args)
+            check_args(args)
+            request = handlers[tool](args)
+            reply = await (self._uninterrupted(request) if tool in CHANGING else request)
         except InvalidArgumentsError as exc:
             return ToolOutcome(False, {"error": "invalid_arguments", "message": str(exc)})
         except GatewayUnavailableError as exc:
-            return ToolOutcome(False, {"error": "gateway_unavailable", "message": str(exc)})
+            return _unavailable(exc)
+        return self._outcome(reply)
+
+    async def withdraw_open(self, reason: str, keep: Collection[str] = ()) -> None:
+        """Заявку мог закрыть человек или срок, поэтому статус сначала перечитывается."""
+        deadline = self._monotonic() + WITHDRAW_RETRY_SECONDS
+        for intent_id in self.ledger.open_intents:
+            if intent_id in keep:
+                continue
+            with suppress(GatewayUnavailableError):
+                await self._withdraw(intent_id, reason, deadline)
+
+    async def _withdraw(self, intent_id: str, reason: str, deadline: float) -> None:
+        self._outcome(await self._insist(lambda: self._gateway.get_intent(intent_id), deadline))
+        if intent_id in self.ledger.open_intents:
+            self._outcome(
+                await self._insist(lambda: self._gateway.cancel(intent_id, reason), deadline)
+            )
+
+    async def _uninterrupted(self, request: Coroutine[None, None, GatewayReply]) -> GatewayReply:
+        """Остановка запуска ждёт ответа: иначе созданная заявка осталась бы без учёта."""
+        task = asyncio.create_task(request)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            with suppress(GatewayUnavailableError, InvalidArgumentsError):
+                self._outcome(await task)
+            raise
+
+    def _outcome(self, reply: GatewayReply) -> ToolOutcome:
         self._keep_token(reply.body)
-        return ToolOutcome(reply.ok, {"status": reply.status, "body": _without_tokens(reply.body)})
+        result: dict[str, JsonValue] = {
+            "status": reply.status,
+            "body": _without_tokens(reply.body),
+        }
+        if reply.retry_after is not None:
+            result["retry_after"] = reply.retry_after
+        outcome = ToolOutcome(reply.ok, result)
+        self.ledger.observe(outcome.gateway)
+        return outcome
 
     async def _read(self, args: JsonObject) -> GatewayReply:
         return await self._gateway.read(_str(args, "connector"), _str(args, "resource"))
@@ -130,17 +179,48 @@ class ToolRuntime:
     async def _rollback(self, args: JsonObject) -> GatewayReply:
         return await self._gateway.rollback(_str(args, "operation_id"))
 
+    async def _status(self, args: JsonObject) -> GatewayReply:
+        return await self._gateway.get_intent(_str(args, "intent_id"))
+
     async def _wait(self, args: JsonObject) -> GatewayReply:
         intent_id = _str(args, "intent_id")
         timeout = _int(args, "timeout", DEFAULT_WAIT_SECONDS, 1, MAX_WAIT_SECONDS)
-        deadline = self._monotonic() + timeout
+        return await self._while(PENDING, intent_id, timeout)
+
+    async def wait_for_rollback(self, intent_id: str, seconds: float) -> ToolOutcome:
+        try:
+            return self._outcome(await self._while(EXECUTED, intent_id, seconds))
+        except GatewayUnavailableError as exc:
+            return _unavailable(exc)
+
+    async def _while(self, status: str, intent_id: str, seconds: float) -> GatewayReply:
+        deadline = self._monotonic() + seconds
         while True:
-            reply = await self._gateway.get_intent(intent_id)
-            if not reply.ok or _intent_status(reply.body) != PENDING:
+            reply = await self._insist(lambda: self._gateway.get_intent(intent_id), deadline)
+            if not reply.ok or _intent_status(reply.body) != status:
                 return reply
             if self._monotonic() >= deadline:
                 return reply
             await self._sleep(self._poll)
+
+    async def _insist(
+        self, send: Callable[[], Awaitable[GatewayReply]], deadline: float
+    ) -> GatewayReply:
+        """До срока повторяет запрос при обрыве связи, 429 и 5xx: перезапуск и перегрузку шлюза
+        заявка переживает в его базе."""
+        while True:
+            pause = self._poll
+            try:
+                reply = await send()
+            except GatewayUnavailableError:
+                if self._monotonic() >= deadline:
+                    raise
+            else:
+                left = deadline - self._monotonic()
+                if left <= 0 or not (reply.status == 429 or reply.status >= 500):
+                    return reply
+                pause = max(self._poll, min(reply.retry_after or 0, left))
+            await self._sleep(pause)
 
     def _keep_token(self, body: JsonValue) -> None:
         if not isinstance(body, Mapping):
@@ -150,6 +230,10 @@ class ToolRuntime:
         intent_id = intent.get("id") if isinstance(intent, Mapping) else None
         if isinstance(token, str) and token and isinstance(intent_id, str):
             self._vault.put(intent_id, token)
+
+
+def _unavailable(exc: GatewayUnavailableError) -> ToolOutcome:
+    return ToolOutcome(False, {"error": GATEWAY_UNAVAILABLE, "message": str(exc)})
 
 
 def _text(record: Mapping[str, JsonValue], key: str) -> str | None:
@@ -199,15 +283,19 @@ def _int(args: JsonObject, key: str, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-def _ensure_finite(value: JsonValue, depth: int = 0) -> None:
-    """`1e999` из JSON модели — float inf: httpx не сериализует его, `int()` падает."""
+def check_args(value: JsonValue, depth: int = 0) -> None:
+    """Отсекает то, что не сериализуется обратно в JSON: `1e999` (float inf), непарный суррогат
+    из `\\ud83d`, вложенность, близкую к пределу Pydantic."""
     if depth > MAX_ARGS_DEPTH:
         raise InvalidArgumentsError("arguments are nested too deeply")
     if isinstance(value, float) and not math.isfinite(value):
         raise InvalidArgumentsError("numbers must be finite")
+    if isinstance(value, str) and valid_unicode(value) != value:
+        raise InvalidArgumentsError("text must be valid Unicode")
     if isinstance(value, Mapping):
-        for item in value.values():
-            _ensure_finite(item, depth + 1)
+        for key, item in value.items():
+            check_args(key, depth + 1)
+            check_args(item, depth + 1)
     elif isinstance(value, list):
         for item in value:
-            _ensure_finite(item, depth + 1)
+            check_args(item, depth + 1)

@@ -33,6 +33,7 @@ class AuditEventType(StrEnum):
     CONNECTOR_UNAVAILABLE = "connector_unavailable"
     POLICY_RELOADED = "policy_reloaded"
     POLICY_CHANGED = "policy_changed"
+    PREVIEW_CHANGED = "preview_changed"
     OPERATION_STARTED = "operation_started"
     INTENT_EXPIRED = "intent_expired"
     INTENT_CANCELLED = "intent_cancelled"
@@ -72,6 +73,32 @@ class ChainHead:
     checked: int
 
 
+class MismatchReason(StrEnum):
+    """Чем строки заявки и операции расходятся с журналом."""
+
+    PARAMS_CHANGED = "params_changed"
+    STATUS_CHANGED = "status_changed"
+    DECISION_CHANGED = "decision_changed"
+    OPERATION_CHANGED = "operation_changed"
+    UNRECORDED = "unrecorded"
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True, slots=True)
+class StateMismatch:
+    intent_id: str
+    reason: MismatchReason
+
+
+class AuditProblem(StrEnum):
+    CHAIN = "chain"
+    ANCHOR = "anchor"
+    STATE = "state"
+    # Проверка сорвалась: о самом журнале ничего не известно.
+    NOT_CONFIRMED = "not_confirmed"
+
+
 @dataclass(frozen=True, slots=True)
 class ChainVerification:
     valid: bool
@@ -79,6 +106,19 @@ class ChainVerification:
     broken_at: int | None = None
     head: ChainHead | None = None
     anchor_mismatch: bool = False
+    state_checked: int = 0
+    mismatches: tuple[StateMismatch, ...] = ()
+    confirmed: bool = True
+
+    @property
+    def problem(self) -> AuditProblem | None:
+        if self.valid:
+            return None
+        if not self.confirmed:
+            return AuditProblem.NOT_CONFIRMED
+        if self.mismatches:
+            return AuditProblem.STATE
+        return AuditProblem.ANCHOR if self.anchor_mismatch else AuditProblem.CHAIN
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,11 +4,13 @@ import asyncio
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import httpx2
 import pytest
 
 from aff.gateway.infrastructure.connectors.auth import BearerAuth, ChainAuth, HmacGatewaySignature
+from aff.mocks.common import kit
 from aff.mocks.common.chaos import COMPENSATION_HEADER
 from aff.mocks.common.idempotency import IDEMPOTENCY_HEADER, REPLAYED_HEADER
 from aff.mocks.common.kit import MAX_BODY_BYTES
@@ -345,15 +347,38 @@ class TestSignature:
             events = await security_events(signed)
         assert [e["reason"] for e in events] == ["replayed_nonce"]
 
-    async def test_stale_timestamp_is_rejected(self, service: MockService) -> None:
-        async with self.signed(service, clock=time.time() - 120) as client:
+    async def test_nonce_is_remembered_while_the_signature_is_valid(
+        self, service: MockService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = time.time()
+        window = service.settings.signature_window_seconds
+        ahead = now + window - 1
+        async with self.signed(service, nonce="fixed-nonce", clock=ahead) as client:
+            monkeypatch.setattr(kit, "time", SimpleNamespace(time=lambda: now))
+            assert (await client.get("/accounts")).status_code == 200
+            monkeypatch.setattr(kit, "time", SimpleNamespace(time=lambda: ahead + window - 1))
+            assert (await client.get("/accounts")).status_code == 403
+
+    async def test_forged_request_does_not_spend_the_nonce(self, service: MockService) -> None:
+        forger = HmacGatewaySignature("other-secret", service="bank", nonce=lambda: "fixed-nonce")
+        async with httpx2.AsyncClient(
+            transport=service.transport(),
+            base_url=service.base_url,
+            auth=ChainAuth(BearerAuth(service.api_key), forger),
+        ) as client:
+            assert (await client.get("/accounts")).status_code == 403
+        async with self.signed(service, nonce="fixed-nonce") as client:
+            assert (await client.get("/accounts")).status_code == 200
+
+    @pytest.mark.parametrize("shift", [-120, 120])
+    async def test_stale_timestamp_is_rejected(self, service: MockService, shift: int) -> None:
+        async with self.signed(service, clock=time.time() + shift) as client:
             assert (await client.get("/accounts")).status_code == 403
         async with self.signed(service) as signed:
             events = await security_events(signed)
         assert [e["reason"] for e in events] == ["stale_signature"]
 
     async def test_query_is_covered_by_signature(self, service: MockService) -> None:
-        """Подмена dry_run после подписи должна ломать подпись."""
         body = {"from_account": "ACC-1001", "to_account": "ACC-1002", "amount": "1.00"}
 
         async def strip_dry_run(request: httpx2.Request) -> None:

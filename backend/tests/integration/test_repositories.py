@@ -30,8 +30,8 @@ from aff.gateway.domain.value_objects.risk import RiskAssessment
 from aff.gateway.infrastructure.db import repositories
 from aff.gateway.infrastructure.db.migrate import alembic_config, sync_url, upgrade
 from aff.gateway.infrastructure.db.models import Base
-from aff.gateway.infrastructure.db.session import create_engine, session_factory
-from aff.gateway.infrastructure.db.telegram_messages import SqlTelegramMessages
+from aff.gateway.infrastructure.db.session import create_engine
+from aff.gateway.infrastructure.db.telegram_messages import CardKey, SentCard, SqlTelegramMessages
 from aff.gateway.infrastructure.db.uow import SqlUnitOfWorkFactory
 from tests.fakes.system import DEFAULT_NOW
 from tests.fakes.uow import TEST_AUDIT_CHAIN, InMemoryUnitOfWorkFactory
@@ -318,6 +318,8 @@ async def test_withdrawn_requests_count_as_pending_until_expiry(
     async with factory() as tx:
         assert await tx.intents.count_pending("demo-agent", DEFAULT_NOW) == 2
         assert await tx.intents.count_pending("demo-agent", later) == 1
+        # С отметкой сброса отозванные считаются только новые, ждущие — все.
+        assert await tx.intents.count_pending("demo-agent", DEFAULT_NOW, DEFAULT_NOW) == 1
 
 
 async def test_counts(uow: SqlUnitOfWorkFactory) -> None:
@@ -350,15 +352,18 @@ async def test_telegram_messages(db_url: str, uow: SqlUnitOfWorkFactory) -> None
         await tx.commit()
     engine = create_engine(db_url)
     try:
-        store = SqlTelegramMessages(session_factory(engine))
-        await store.add("int_000001", 11, 501)
-        await store.add("int_000001", 22, 502)
-        assert sorted(await store.for_intent("int_000001")) == [(11, 501), (22, 502)]
-        assert await store.for_intent("int_other") == []
+        store = SqlTelegramMessages(engine)
+        first, second = CardKey("int_000001", 11), CardKey("int_000001", 22)
+        card = SentCard(501, "pending", remind_at=DEFAULT_NOW, reminder_id=7)
+        await store.save(first, card)
+        await store.save(second, SentCard(502, "pending"))
+        await store.save(second, SentCard(503, "approved"))
+        assert await store.sent(first) == card
+        assert await store.sent(second) == SentCard(503, "approved")
+        await store.forget(first)
+        assert await store.sent(first) is None
         with pytest.raises(IntegrityError):
-            await store.add("int_000001", 11, 503)
-        with pytest.raises(IntegrityError):
-            await store.add("int_missing", 11, 504)
+            await store.save(CardKey("int_missing", 11), card)
     finally:
         await engine.dispose()
 
@@ -374,13 +379,21 @@ def test_telegram_migration_round_trip(tmp_path: Path) -> None:
             " VALUES ('int_1', 'a', 'bank.transfer', '{}', 'h', 'pending_approval',"
             " '{}', '{}', '{}', 't', 't')"
         )
-        conn.execute("INSERT INTO telegram_messages VALUES ('int_1', 11, 1), ('int_1', 22, 2)")
+        conn.execute(
+            "INSERT INTO telegram_messages (intent_id, chat_id, message_id, shown)"
+            " VALUES ('int_1', 11, 1, ''), ('int_1', 22, 2, '')"
+        )
     command.downgrade(alembic_config(url), "0001")
     with closing(sqlite3.connect(path, autocommit=True)) as conn:
         assert conn.execute("SELECT chat_id FROM telegram_messages").fetchall() == [(11,)]
     upgrade(url)
     with closing(sqlite3.connect(path, autocommit=True)) as conn:
-        conn.execute("INSERT INTO telegram_messages VALUES ('int_1', 22, 2)")
+        # Карточка ждущей заявки получает пустую отметку и будет перерисована.
+        assert conn.execute("SELECT shown FROM telegram_messages").fetchall() == [("",)]
+        conn.execute(
+            "INSERT INTO telegram_messages (intent_id, chat_id, message_id, shown)"
+            " VALUES ('int_1', 22, 2, '')"
+        )
         assert conn.execute("SELECT COUNT(*) FROM telegram_messages").fetchone() == (2,)
 
 

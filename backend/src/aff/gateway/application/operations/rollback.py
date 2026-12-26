@@ -26,6 +26,7 @@ from aff.gateway.domain.errors import (
     IntentDeniedError,
     IrreversibleError,
     OperationNotFoundError,
+    RecordDamagedError,
     StateChangedError,
     UnknownActionError,
     UpstreamError,
@@ -35,7 +36,7 @@ from aff.gateway.domain.ports.connector import ConnectorPort, ConnectorRegistry
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
-from aff.gateway.domain.services.decision_combiner import RULE_TAINT_PREFIX
+from aff.gateway.domain.services.decision_combiner import RULE_HUMAN_APPROVED, RULE_TAINT_PREFIX
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import OperationStatus
 from aff.shared.jsontypes import JsonObject
@@ -129,7 +130,7 @@ class RollbackOperation:
                         caller.agent,
                         ENDPOINT,
                         str(exc.code),
-                        data=_request_data(operation_id, owned),
+                        data={**_request_data(operation_id, owned), **_refused_by(exc)},
                         intent_id=owned.intent_id if owned else None,
                     )
                     await uow.commit()
@@ -159,8 +160,11 @@ class RollbackOperation:
     @staticmethod
     async def _owned(uow: UnitOfWork, operation_id: str, agent: AgentContext) -> Operation | None:
         """Чужая операция в журнале агента не раскрывается: как и в ответе, её будто нет."""
-        operation = await uow.operations.get(operation_id)
-        intent = await uow.intents.get(operation.intent_id) if operation is not None else None
+        try:
+            operation = await uow.operations.get(operation_id)
+            intent = await uow.intents.get(operation.intent_id) if operation is not None else None
+        except RecordDamagedError:
+            return None
         if intent is None or intent.agent_id != agent.agent_id:
             return None
         return operation
@@ -182,11 +186,15 @@ class RollbackOperation:
             )
         # Неподходящий статус проверяет start_rollback: его invalid_state приоритетнее запрета.
         if caller.agent is not None and operation.can_transition(OperationStatus.ROLLING_BACK):
+            if intent.decided_by is not None:
+                raise IntentDeniedError(
+                    "A human approved this operation: rollback is available to an operator only",
+                    {"operation_id": operation.id, "rules": [RULE_HUMAN_APPROVED]},
+                )
             # Запрет, добавленный после исполнения (например, при подозрении на компрометацию),
             # закрывает агенту и откат: оператор откатывает через admin.
-            decision = evaluate(
-                self._policies.current, intent.action, intent.agent_id, intent.params
-            )
+            policy = self._policies.current.without_limits()
+            decision = evaluate(policy, intent.action, intent.agent_id, intent.params)
             if decision.effect is Effect.DENY:
                 raise IntentDeniedError(
                     f"Policy now denies {spec.name}: rollback is available to an operator only",
@@ -207,9 +215,7 @@ class RollbackOperation:
             # сейчас пускает только с одобрением (например, лимит выше порога).
             restored = connector.compensation_params(spec, operation.params, _execution(operation))
             if restored != operation.params:
-                decision = evaluate(
-                    self._policies.current, intent.action, intent.agent_id, restored
-                )
+                decision = evaluate(policy, intent.action, intent.agent_id, restored)
                 if decision.effect is not Effect.ALLOW:
                     raise IntentDeniedError(
                         f"Policy does not allow the value {spec.name} rollback would restore: "
@@ -336,6 +342,11 @@ def _request_data(operation_id: str, operation: Operation | None) -> JsonObject:
     if operation is None:
         return {"operation_id": operation_id}
     return {"operation_id": operation_id, "action": str(operation.action)}
+
+
+def _refused_by(exc: DomainError) -> JsonObject:
+    rules = exc.details.get("rules")
+    return {"rules": [str(r) for r in rules]} if isinstance(rules, list) else {}
 
 
 def changed_paths(before: JsonObject, after: JsonObject) -> list[str]:

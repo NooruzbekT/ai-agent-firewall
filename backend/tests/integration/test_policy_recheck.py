@@ -184,3 +184,49 @@ async def test_expired_token_wins_over_policy_change(gateway: Gateway) -> None:
     refused = await gateway.execute(body["intent"]["id"], body["token"], "bank.transfer", TRANSFER)
 
     assert code(refused) == "token_expired"
+
+
+async def test_risk_threshold_sends_an_allowed_operation_to_a_human(gateway: Gateway) -> None:
+    await reload(gateway, ALLOW_ALL + "human_from_risk: low\n")
+    body = await preview(gateway, TRANSFER)
+    intent_id = body["intent"]["id"]
+
+    assert (body["intent"]["status"], body["token"]) == ("pending_approval", None)
+    assert body["intent"]["decision"]["matched_rules"] == ["open", "risk:low"]
+    assert (await gateway.operator.post(f"/admin/intents/{intent_id}/approve")).status_code == 200
+    token = (await gateway.client.get(f"/v1/intents/{intent_id}")).json()["token"]
+    executed = await gateway.execute(intent_id, token, "bank.transfer", TRANSFER)
+    assert executed.status_code == 200
+
+
+async def test_unknown_operation_is_not_repeated_when_a_human_is_now_required(
+    gateway: Gateway,
+) -> None:
+    body = await preview(gateway, TRANSFER)
+    intent_id = body["intent"]["id"]
+    bank_before = await gateway.mock_state(gateway.bank)
+    await gateway.chaos(gateway.bank, "error_500")
+    unknown = await gateway.execute(intent_id, body["token"], "bank.transfer", TRANSFER)
+    assert unknown.json()["operation"]["status"] == "unknown"
+    await gateway.chaos(gateway.bank, "none")
+    await reload(gateway, ALL_NEED_HUMAN)
+
+    assert await gateway.container.reconcile_operations() == 0
+
+    assert await status(gateway, intent_id) == "unknown"
+    assert await gateway.mock_state(gateway.bank) == bank_before
+    (blocked,) = await event_data(gateway, intent_id, "policy_changed")
+    assert (blocked["effect"], blocked["matched_rules"]) == ("require_approval", ["all-need-human"])
+    assert gateway.notifier.alerts
+
+
+async def test_unknown_operation_approved_by_a_human_is_repeated(gateway: Gateway) -> None:
+    intent_id, token = await approved_by_human(gateway)
+    await gateway.chaos(gateway.bank, "error_500")
+    await gateway.execute(intent_id, token, "bank.transfer", BIG_TRANSFER)
+    await gateway.chaos(gateway.bank, "none")
+    await reload(gateway, ALL_NEED_HUMAN)
+
+    assert await gateway.container.reconcile_operations() == 1
+
+    assert await status(gateway, intent_id) == "executed"

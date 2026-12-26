@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
+from aff.gateway.application.isolation import Isolation
 from aff.gateway.application.notify import notify_safely
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
@@ -15,7 +16,7 @@ BATCH = 100
 
 
 class ExpireStaleIntents:
-    """Фоновая очистка: истекают просроченные ожидания одобрения и неиспользованные одобрения."""
+    """Фоновая очистка просроченных ожиданий и неиспользованных одобрений."""
 
     def __init__(
         self,
@@ -31,6 +32,7 @@ class ExpireStaleIntents:
         self._notifier = notifier
         self._clock = clock
         self._batch = batch
+        self._isolation = Isolation(clock, "expire_intents")
 
     async def __call__(self) -> int:
         """Один батч за вызов; остальное — следующими вызовами планировщика."""
@@ -42,7 +44,7 @@ class ExpireStaleIntents:
             candidates = [i.id for i in (await uow.intents.list(flt, limit=self._batch)).items]
         expired = 0
         for intent_id in candidates:
-            intent = await self._expire(intent_id)
+            intent = await self._isolation.run(intent_id, self._expire)
             if intent is not None:
                 expired += 1
                 await notify_safely(

@@ -7,7 +7,7 @@ export function PoliciesPage() {
     <Page>
       <PageHeader
         title="Политики"
-        description="Правила из policies.yaml. Метку заражения шлюз добавляет к решению сам, если сеанс агента читал недоверенные поля."
+        description="Запрет сильнее человека, человек сильнее разрешения. Если агент читал чужой текст, шлюз сам отдаёт разрешённое человеку."
         actions={<ReloadPoliciesButton />}
       />
       <PoliciesView />

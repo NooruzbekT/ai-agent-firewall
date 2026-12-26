@@ -59,6 +59,12 @@ async def get_run(run_id: RunId, runs: RunsDep) -> RunView:
     return RunView.of(runs.get(run_id))
 
 
+@router.post("/runs/{run_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
+async def cancel_run(run_id: RunId, runs: RunsDep) -> RunView:
+    """Статус `cancelled` появится после отзыва незакрытых заявок."""
+    return RunView.of(runs.cancel(run_id))
+
+
 @router.get("/scenarios")
 async def list_scenarios(runs: RunsDep) -> ScenariosResponse:
     return ScenariosResponse(items=[ScenarioView.of(s) for s in runs.scenarios()])

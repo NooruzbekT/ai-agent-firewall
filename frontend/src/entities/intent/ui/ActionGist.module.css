@@ -1,0 +1,35 @@
+.gist {
+  min-width: 0;
+}
+
+.kind {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 36px;
+}
+
+.amount {
+  font-size: var(--fs-num);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.subject {
+  font-size: var(--fs-2xl);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+}

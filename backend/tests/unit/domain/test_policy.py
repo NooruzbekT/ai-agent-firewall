@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from aff.gateway.domain.policy.evaluator import evaluate
-from aff.gateway.domain.policy.model import Condition, Operator, Policy, Rule
+from aff.gateway.domain.policy.model import Condition, Operator, Policy, ReadRule, Rule
 from aff.gateway.domain.policy.operators import MISSING, OperatorError, apply, lookup
 from aff.gateway.domain.policy.regex_guard import has_nested_quantifier
 from aff.gateway.domain.value_objects.action_name import ActionName
@@ -46,6 +46,8 @@ class TestOperators:
             (Operator.CONTAINS_ANY, ["id", "name"], ["email", "phone"], False),
             (Operator.MATCHES, "s3://internal-reports", r"s3://internal-.*", True),
             (Operator.MATCHES, "s3://internal-reports/x", r"s3://internal-reports", False),
+            (Operator.PRESENT, "", None, True),
+            (Operator.PRESENT, None, None, True),
         ],
     )
     def test_apply(
@@ -90,6 +92,19 @@ class TestConditionValidation:
         with pytest.raises(ValueError, match="list"):
             Condition("to_account", Operator.NOT_IN, "ACC-1")
 
+    @pytest.mark.parametrize("op", [Operator.IN, Operator.NOT_IN, Operator.CONTAINS_ANY])
+    def test_empty_list_is_rejected(self, op: Operator) -> None:
+        with pytest.raises(ValueError, match="non-empty list"):
+            Condition("fields", op, [])
+
+    def test_rule_for_nobody_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="agents must not be empty"):
+            Rule("r", "*", Effect.DENY, agents=())
+
+    def test_present_takes_no_value(self) -> None:
+        with pytest.raises(ValueError, match="takes no value"):
+            Condition("email", Operator.PRESENT, "x")
+
     def test_invalid_regex(self) -> None:
         with pytest.raises(ValueError, match="regex"):
             Condition("destination", Operator.MATCHES, "(")
@@ -125,6 +140,8 @@ class TestRegexGuard:
             (r"(a*)*", True),
             (r"(a+){2}", True),
             (r"(a{2,})+", True),
+            (r"(a+){1,20}", True),
+            (r"(a+){0,1}", False),
             (r"(?P<x>\d+)*", True),
             (r"s3://internal-.*", False),
             (r"(a+)?", False),
@@ -164,6 +181,11 @@ class TestEvaluate:
         policy = Policy((Rule("only-ops", "*", Effect.ALLOW, agents=("ops-agent",)),))
         assert evaluate(policy, TRANSFER, "ops-agent", {}).effect is Effect.ALLOW
         assert evaluate(policy, TRANSFER, "other", {}).effect is Effect.DENY
+
+    def test_read_rule_for_nobody_opens_nothing(self) -> None:
+        accounts = ActionName("bank", "accounts")
+        assert ReadRule("bank.accounts").allows(accounts, "agent")
+        assert not ReadRule("bank.accounts", agents=()).allows(accounts, "agent")
 
     def test_all_conditions_must_hold(self) -> None:
         rule = Rule(

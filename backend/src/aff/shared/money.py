@@ -42,8 +42,3 @@ def parse_money(value: object) -> Decimal:
     if quantized != dec:
         raise MoneyError("more than two decimal places")
     return ZERO if quantized.is_zero() else quantized
-
-
-def format_money(value: Decimal) -> str:
-    quantized = value.quantize(CENT)
-    return "0.00" if quantized.is_zero() else format(quantized, "f")

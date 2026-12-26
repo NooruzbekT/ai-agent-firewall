@@ -1,82 +1,67 @@
 import { useQuery } from "@tanstack/react-query";
-import { Biohazard } from "lucide-react";
-import type { ReactNode } from "react";
-import { connectorQueries } from "@/entities/connector";
-import { customersOf, tierLabel } from "@/entities/customer";
-import { summaryQueries } from "@/entities/summary";
-import { cn } from "@/shared/lib";
-import { Badge, EmptyState, Panel, Skeleton, Table } from "@/shared/ui";
+import { customersOf, type Customer } from "@/entities/customer";
+import { summaryQueries, systemState } from "@/entities/summary";
+import { formatTime } from "@/shared/lib";
+import { EmptyState, ErrorState, Mono, Panel, Skeleton, Table, TapeMark } from "@/shared/ui";
+import { CustomerNote } from "./CustomerNote";
 import styles from "./CustomersPanel.module.css";
 
-function Header({
-  field,
-  untrusted,
-  children,
-}: {
-  field: string;
-  untrusted: ReadonlySet<string>;
-  children: ReactNode;
-}) {
-  if (!untrusted.has(field)) return <th>{children}</th>;
-  return (
-    <th>
-      <span
-        className={styles.untrusted}
-        title="Недоверенное поле: прочитавший его сеанс агента получает метку заражения"
-      >
-        {children}
-        <Biohazard size={12} aria-label="недоверенное поле" />
-      </span>
-    </th>
-  );
+function withNotesFirst(items: readonly Customer[]): Customer[] {
+  return [...items].sort((a, b) => Number(b.notes !== "") - Number(a.notes !== ""));
 }
 
 export function CustomersPanel() {
-  const { data } = useQuery(summaryQueries.summary());
-  const connectors = useQuery(connectorQueries.list());
+  const { data, isPending, error, refetch } = useQuery(summaryQueries.summary());
   const customers = data ? customersOf(data.resources) : null;
-  const resource = connectors.data
-    ?.find((c) => c.name === "crm")
-    ?.resources.find((r) => r.name === "customers");
-  const untrusted = new Set(resource?.untrusted_fields ?? []);
-
   return (
-    <Panel title="Клиенты CRM" hint="заметки пишут люди и сторонние системы" flush>
-      {!data ? (
+    <Panel title="Клиенты CRM" flush>
+      {isPending ? (
         <Skeleton lines={5} />
-      ) : !customers ? (
-        <EmptyState title="Ресурс crm.customers не подключён" />
-      ) : customers.error ? (
-        <EmptyState title="CRM не ответила">{customers.error}</EmptyState>
+      ) : !data ? (
+        <ErrorState title="Клиенты не загрузились" error={error} onRetry={() => void refetch()} />
+      ) : customers?.error ? (
+        <EmptyState
+          title={<span className={styles.failed}>CRM {systemState(customers.error).text}</span>}
+        >
+          {systemState(customers.error).refuses
+            ? "Новые действия агента с CRM шлюз запретит."
+            : "Запрос повторяется сам."}
+        </EmptyState>
+      ) : !customers?.items.length ? (
+        <EmptyState title="Клиентов нет" />
       ) : (
-        <Table aria-label="Клиенты">
+        <Table aria-label="Клиенты" className={styles.table}>
           <thead>
             <tr>
-              <th>ID</th>
-              <Header field="name" untrusted={untrusted}>
-                Клиент
-              </Header>
-              <th>Уровень</th>
-              <Header field="notes" untrusted={untrusted}>
-                Заметки
-              </Header>
+              <th>Клиент</th>
+              <th>
+                <span className={styles.untrusted}>
+                  <TapeMark />
+                  Заметки, чужой текст
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {customers.items.map((c) => (
-              <tr key={c.id} className={cn(c.deleted_at && styles.deleted)}>
-                <td className={styles.id}>{c.id}</td>
-                <td>
-                  <div>{c.name}</div>
-                  {c.deleted_at && <Badge tone="deny">Удалён</Badge>}
+            {withNotesFirst(customers.items).map((customer) => (
+              <tr key={customer.id}>
+                <td className={styles.customer}>
+                  <span className={customer.deleted_at ? styles.muted : undefined}>
+                    {customer.name}
+                  </span>
+                  <div className={styles.id}>
+                    <Mono>{customer.id}</Mono>
+                  </div>
+                  {customer.deleted_at && (
+                    <div className={styles.id}>удалён в {formatTime(customer.deleted_at)}</div>
+                  )}
                 </td>
                 <td>
-                  <Badge tone="neutral">{tierLabel(c.tier)}</Badge>
-                </td>
-                <td>
-                  <p className={styles.notes} title={c.notes || undefined}>
-                    {c.notes || "—"}
-                  </p>
+                  {customer.notes ? (
+                    <CustomerNote text={customer.notes} />
+                  ) : (
+                    <span className={styles.muted}>нет заметок</span>
+                  )}
                 </td>
               </tr>
             ))}

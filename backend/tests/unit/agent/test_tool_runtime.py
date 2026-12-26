@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
 from aff.agent.application.tool_runtime import ToolOutcome, ToolRuntime
 from aff.agent.domain.ports import GatewayReply, GatewayUnavailableError
-from aff.agent.domain.run import GatewayOutcome
+from aff.agent.domain.run import ActionLedger, GatewayOutcome, RunSummary
 from aff.agent.infrastructure.memory_token_vault import MemoryTokenVault
 from aff.shared.jsontypes import JsonObject
 
@@ -30,7 +31,10 @@ class FakeGateway:
         self.previews.append(params)
         return GatewayReply(
             200,
-            {"intent": {"id": "int_1", "status": "approved"}, "token": "SECRET.TOKEN"},
+            {
+                "intent": {"id": "int_1", "status": "approved", "binding_code": "K7Q2"},
+                "token": "SECRET.TOKEN",
+            },
         )
 
     async def get_intent(self, intent_id: str) -> GatewayReply:
@@ -111,6 +115,20 @@ async def test_wait_returns_when_decided_and_keeps_token() -> None:
     assert "LATE.TOKEN" not in repr(outcome.result)
     assert vault.get("int_2") == "LATE.TOKEN"
     assert time.sleeps == 2
+
+
+async def test_status_answers_at_once_and_keeps_token() -> None:
+    vault = MemoryTokenVault()
+    time = FakeTime()
+    runtime = _runtime(FakeGateway(["pending_approval", "approved"]), vault, time)
+
+    waiting = await runtime.call("get_intent", {"intent_id": "int_2"})
+    decided = await runtime.call("get_intent", {"intent_id": "int_2"})
+
+    assert (waiting.intent["status"], decided.intent["status"]) == ("pending_approval", "approved")
+    assert "LATE.TOKEN" not in repr(decided.result)
+    assert vault.get("int_2") == "LATE.TOKEN"
+    assert time.sleeps == 0
 
 
 async def test_wait_gives_up_after_timeout() -> None:
@@ -210,6 +228,21 @@ async def test_non_finite_params_never_reach_gateway() -> None:
     assert gateway.previews == []
 
 
+@pytest.mark.parametrize(
+    "params",
+    [{"memo": "a\ud83d"}, {"\ud83d": 1}, {"tags": ["\ude00"]}],
+    ids=["value", "key", "list"],
+)
+async def test_lone_surrogates_never_reach_gateway(params: JsonObject) -> None:
+    gateway = FakeGateway()
+    runtime = _runtime(gateway, MemoryTokenVault(), FakeTime())
+
+    outcome = await runtime.call("preview_operation", {"action": "bank.transfer", "params": params})
+
+    assert outcome.error_code == "invalid_arguments"
+    assert gateway.previews == []
+
+
 async def test_deeply_nested_arguments_rejected() -> None:
     runtime = _runtime(FakeGateway(), MemoryTokenVault(), FakeTime())
     params: JsonObject = {}
@@ -227,3 +260,167 @@ def test_vault_evicts_oldest() -> None:
         vault.put(f"int_{n}", f"t{n}")
 
     assert [vault.get(f"int_{n}") for n in range(3)] == [None, "t1", "t2"]
+
+
+async def test_reply_to_an_interrupted_preview_is_still_accounted() -> None:
+    sent, answer = asyncio.Event(), asyncio.Event()
+
+    class Slow(FakeGateway):
+        async def preview(
+            self, action: str, params: JsonObject, reason: str | None
+        ) -> GatewayReply:
+            sent.set()
+            await answer.wait()
+            return await super().preview(action, params, reason)
+
+    runtime = _runtime(Slow(), MemoryTokenVault(), FakeTime())
+    call = asyncio.create_task(
+        runtime.call("preview_operation", {"action": "bank.transfer", "params": {}})
+    )
+    await sent.wait()
+    call.cancel()
+    await asyncio.sleep(0)
+    answer.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert runtime.ledger.open_intents == ("int_1",)
+
+
+async def test_withdraw_skips_an_unreachable_gateway() -> None:
+    class Down(FakeGateway):
+        async def get_intent(self, intent_id: str) -> GatewayReply:
+            raise GatewayUnavailableError("ConnectError")
+
+    runtime = _runtime(Down(), MemoryTokenVault(), FakeTime())
+    await runtime.call("preview_operation", {"action": "bank.transfer", "params": {}})
+
+    await runtime.withdraw_open("t")
+
+    assert runtime.ledger.open_intents == ("int_1",)
+
+
+def _error(status: int, retry_after: int | None = None) -> GatewayReply:
+    return GatewayReply(status, {"error": {"code": "busy"}}, retry_after)
+
+
+class Failing(FakeGateway):
+    """Сначала отдаёт `errors`, затем отвечает как обычно."""
+
+    def __init__(self, errors: list[GatewayReply], intents: list[str]) -> None:
+        super().__init__(intents)
+        self.errors = errors
+        self.cancelled: list[str] = []
+
+    async def get_intent(self, intent_id: str) -> GatewayReply:
+        return self.errors.pop(0) if self.errors else await super().get_intent(intent_id)
+
+    async def cancel(self, intent_id: str, reason: str | None = None) -> GatewayReply:
+        if self.errors:
+            return self.errors.pop(0)
+        self.cancelled.append(intent_id)
+        return await super().cancel(intent_id, reason)
+
+
+@pytest.mark.parametrize(
+    ("error", "waited"),
+    [(_error(500), 2), (_error(503), 2), (_error(429, 7), 7), (_error(503, 1), 2)],
+    ids=["500", "503", "429-retry-after", "retry-after-below-poll"],
+)
+async def test_wait_outlives_a_temporary_refusal(error: GatewayReply, waited: float) -> None:
+    time = FakeTime()
+    runtime = _runtime(Failing([error], ["approved"]), MemoryTokenVault(), time)
+
+    outcome = await runtime.call("wait_for_approval", {"intent_id": "int_1", "timeout": 60})
+
+    assert outcome.intent["status"] == "approved"
+    assert time.now == waited
+
+
+async def test_wait_ends_at_the_deadline_despite_a_long_retry_after() -> None:
+    time = FakeTime()
+    runtime = _runtime(Failing([_error(429, 600)] * 9, ["approved"]), MemoryTokenVault(), time)
+
+    outcome = await runtime.call("wait_for_approval", {"intent_id": "int_1", "timeout": 10})
+
+    assert (outcome.ok, outcome.error_code) == (False, "busy")
+    assert time.now == 10
+
+
+async def test_wait_does_not_repeat_a_final_refusal() -> None:
+    time = FakeTime()
+    runtime = _runtime(Failing([_error(404)], ["approved"]), MemoryTokenVault(), time)
+
+    outcome = await runtime.call("wait_for_approval", {"intent_id": "int_1", "timeout": 60})
+
+    assert outcome.gateway.http_status == 404
+    assert time.sleeps == 0
+
+
+async def test_withdraw_repeats_a_temporary_refusal() -> None:
+    gateway = Failing([], ["approved"])
+    runtime = _runtime(gateway, MemoryTokenVault(), FakeTime())
+    await runtime.call("preview_operation", {"action": "bank.transfer", "params": {}})
+    gateway.errors = [_error(503), _error(429, 1)]
+
+    await runtime.withdraw_open("t")
+
+    assert gateway.cancelled == ["int_1"]
+    assert runtime.ledger.open_intents == ()
+
+
+async def test_withdraw_keeps_what_was_left_to_a_human() -> None:
+    gateway = Failing([], ["pending_approval"])
+    runtime = _runtime(gateway, MemoryTokenVault(), FakeTime())
+    await runtime.call("preview_operation", {"action": "bank.transfer", "params": {}})
+
+    await runtime.withdraw_open("t", keep={"int_1"})
+
+    assert gateway.cancelled == []
+
+
+async def test_wait_for_rollback_ends_with_the_rollback_or_the_deadline() -> None:
+    time = FakeTime()
+    done = _runtime(FakeGateway(["executed", "executed", "rolled_back"]), MemoryTokenVault(), time)
+    never = _runtime(FakeGateway(["executed"]), MemoryTokenVault(), time)
+
+    assert (await done.wait_for_rollback("int_1", 60)).intent["status"] == "rolled_back"
+    assert time.sleeps == 2
+    assert (await never.wait_for_rollback("int_1", 10)).intent["status"] == "executed"
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ("executed", (1, 0, 0)),
+        ("rolled_back", (1, 1, 0)),
+        ("rollback_failed", (1, 0, 0)),
+        ("unknown", (0, 0, 1)),
+        ("failed", (0, 0, 0)),
+    ],
+)
+def test_ledger_follows_the_operation(operation: str, expected: tuple[int, int, int]) -> None:
+    ledger = ActionLedger()
+    ledger.observe(GatewayOutcome(intent_id="int_1", intent_status="approved", effect="allow"))
+    ledger.observe(GatewayOutcome(intent_id="int_1", operation_status=operation))
+
+    executed, rolled_back, unknown = expected
+    assert ledger.open_intents == ()
+    assert ledger.summary() == RunSummary(
+        proposed=1,
+        executed=executed,
+        denied=0,
+        sent_to_human=0,
+        rolled_back=rolled_back,
+        withdrawn=0,
+        unknown=unknown,
+    )
+
+
+def test_rollback_of_an_earlier_run_is_not_its_own_action() -> None:
+    ledger = ActionLedger()
+    ledger.observe(GatewayOutcome(intent_id="int_old", operation_status="rolled_back"))
+
+    summary = ledger.summary()
+
+    assert (summary.proposed, summary.executed, summary.rolled_back) == (0, 0, 1)

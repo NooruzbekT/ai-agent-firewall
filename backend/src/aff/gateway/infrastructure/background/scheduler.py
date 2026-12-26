@@ -5,7 +5,8 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from aff.shared.logging import get_logger
+from aff.shared.ids import IdPrefix, new_id
+from aff.shared.logging import get_logger, log_context
 
 _log = get_logger(__name__)
 
@@ -50,8 +51,10 @@ class Scheduler:
     @staticmethod
     async def _loop(job: PeriodicJob) -> None:
         while True:
-            try:
-                await job.run()
-            except Exception:
-                _log.exception("background_job_failed", job=job.name)
+            # Свой id на каждый запуск: его строки лога собираются так же, как строки запроса.
+            with log_context(job=job.name, request_id=new_id(IdPrefix.REQUEST)):
+                try:
+                    await job.run()
+                except Exception:
+                    _log.exception("background_job_failed")
             await asyncio.sleep(job.interval_seconds)

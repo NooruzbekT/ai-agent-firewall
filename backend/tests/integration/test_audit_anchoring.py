@@ -60,7 +60,6 @@ async def test_tampered_anchor_file_is_reported(
 async def test_anchor_written_during_verification_is_not_a_mismatch(
     gateway: Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Реальная SQLite: якорь на запись, закоммиченную во время проверки, не ложная тревога."""
     integrity = gateway.container.audit_integrity
     await activity(gateway)
     await integrity.anchor()
@@ -82,4 +81,4 @@ async def test_anchor_written_during_verification_is_not_a_mismatch(
     assert (result["valid"], result["anchor_mismatch"]) == (True, False)
     latest = await read_latest()
     assert latest is not None
-    assert latest.seq == len(await gateway.audit())
+    assert latest.seq == len(await gateway.journal())

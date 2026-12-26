@@ -2,8 +2,12 @@
 # Проверки изоляции стенда `docker compose up`; запускать из корня репозитория.
 set -u
 
-# Оболочка главнее .env, как при подстановке в docker-compose.yml.
-from_env() { sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d "\r\"'"; }
+# Оболочка главнее .env, как при подстановке в docker-compose.yml. Разбор значения — как в demo.py.
+from_env() {
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
+        sed -e 's/^"\([^"]*\)".*/\1/' -e t -e "s/^'\([^']*\)'.*/\1/" -e t \
+            -e 's/ #.*//' -e 's/[[:space:]]*$//'
+}
 port="${WEB_PORT:-$(from_env WEB_PORT)}"
 port="${port:-8080}"
 WEB="http://127.0.0.1:$port"
@@ -13,6 +17,14 @@ agent=$(docker compose ps -q agent)
 edge_addr=$(docker compose exec -T web printenv EDGE_ADDR | tr -d '\r')
 if [ -z "$agent" ] || [ -z "$edge_addr" ]; then
     echo "Стенд не запущен: docker compose ps -a" >&2
+    exit 1
+fi
+# Мимо http_proxy: в запросе пароль оператора.
+web() { curl -s --noproxy '*' "$@"; }
+code() { web -o /dev/null -w "%{http_code}" "$@"; }
+auth="operator:${OPERATOR_PASSWORD:-$(from_env OPERATOR_PASSWORD)}"
+if [ "$(code -u "$auth" "$WEB/")" = 401 ]; then
+    echo "$WEB: HTTP 401 — неверный OPERATOR_PASSWORD" >&2
     exit 1
 fi
 project=$(docker inspect "$agent" -f '{{index .Config.Labels "com.docker.compose.project"}}')
@@ -88,7 +100,7 @@ def tunnel(target):
 
 for host in ("bank-mock", "crm-mock", "host.docker.internal"):
     check(f"{host} не резолвится", resolves(host), False)
-# Белый список: новый секрет в окружении агента виден сразу, каким бы ни было его имя.
+# Белый список, а не поиск по именам: так видна любая лишняя переменная.
 allowed = {name.upper() for name in AgentSettings.model_fields} | {
     "PATH", "HOME", "HOSTNAME", "LANG", "TERM", "GPG_KEY", "EDGE_ADDR", "SUBNET",
     "PYTHON_VERSION", "PYTHON_SHA256", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED",
@@ -96,6 +108,7 @@ allowed = {name.upper() for name in AgentSettings.model_fields} | {
 check("в окружении только настройки агента", sorted(set(os.environ) - allowed), [])
 check("ключа LLM у агента нет", os.environ["LLM_API_KEY"] in ("", "set-in-egress"), True)
 check("шлюз /admin без ключа -> 401", status("http://gateway:8000/admin/summary"), 401)
+check("метрики шлюза без ключа -> 401", status("http://gateway:8000/metrics"), 401)
 check("дашборд в сети edge недоступен", status(f"http://{os.environ['EDGE_ADDR']}:8080/"), "unreachable")
 check("дашборд в сети agents закрыт", connects("web", 8080), False)
 # С первого адреса подсети отвечали бы сервисы хоста на 0.0.0.0, будь у моста IP.
@@ -111,12 +124,11 @@ sys.exit(1 if failed else 0)
 EOF
 
 echo "Дашборд (с хоста, $WEB):"
-# Без http_proxy из оболочки: стенд локальный, а в запросе пароль оператора.
-web() { curl -s --noproxy '*' "$@"; }
-code() { web -o /dev/null -w "%{http_code}" "$@"; }
-auth="operator:${OPERATOR_PASSWORD:-$(from_env OPERATOR_PASSWORD)}"
 check "с паролем -> 200" "$(code -u "$auth" "$WEB/api/admin/summary")" 200
-for path in /api/admin/summary /agent-api/scenarios; do
+# Имя с пробелом шлюз отклонил бы (422): 200 — дошло имя от nginx.
+check "имя оператора из запроса заменено" \
+    "$(code -u "$auth" -H 'X-Operator-Name: not me' "$WEB/api/admin/summary")" 200
+for path in /api/admin/summary /api/metrics /agent-api/scenarios; do
     check "$path без пароля -> 401" "$(code "$WEB$path")" 401
     check "$path, чужой сайт (Sec-Fetch-Site) -> 403" \
         "$(code -u "$auth" -H 'Sec-Fetch-Site: cross-site' "$WEB$path")" 403

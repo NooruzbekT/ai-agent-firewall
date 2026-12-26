@@ -1,4 +1,5 @@
 import type { GatewaySchema } from "@/shared/api";
+import { isRecord } from "@/shared/lib";
 
 export interface Account {
   id: string;
@@ -10,10 +11,6 @@ export interface Account {
 }
 
 type Resource = GatewaySchema["ResourceView"];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function text(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";

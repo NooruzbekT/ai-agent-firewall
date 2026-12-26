@@ -21,6 +21,7 @@ actions:
       limit: decimal>=0
     simulation: native
     reversibility: compensatable
+    risk_hints: {amount_field: limit}
   close_account:
     description: Закрытие счёта
     schema:

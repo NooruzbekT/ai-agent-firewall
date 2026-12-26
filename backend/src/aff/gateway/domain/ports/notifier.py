@@ -13,7 +13,9 @@ class ApprovalNotifier(Protocol):
 
     async def notify_decided(self, intent: Intent) -> None: ...
 
-    async def notify_alert(self, message: str, details: Mapping[str, object]) -> None: ...
+    async def notify_alert(self, message: str, details: Mapping[str, object]) -> None:
+        """Возврат без исключения — тревога принята, повторы доставки берёт на себя канал."""
+        ...
 
     async def notify_bypass(self, counts: Mapping[str, int]) -> None:
         """Сводка попыток обхода по коннекторам; не должна отвлекать от заявок."""

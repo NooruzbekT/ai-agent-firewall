@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router";
 import {
   AUDIT_GROUPS,
@@ -45,9 +45,15 @@ export function useAuditFilter() {
   const [params, setParams] = useSearchParams();
   const state = useMemo(() => parseAuditFilter(params), [params]);
   const query = useMemo(() => toQuery(state), [state]);
+  // Поиск меняет фильтр после ответа шлюза: к этому времени он мог стать другим.
+  const current = useRef(state);
+  useEffect(() => {
+    current.current = state;
+  }, [state]);
   const update = useCallback(
     (next: Partial<AuditFilterState>) => {
-      const merged = { ...state, ...next };
+      const merged = { ...current.current, ...next };
+      current.current = merged;
       const out = new URLSearchParams();
       merged.groups.forEach((g) => out.append("group", g));
       merged.events.forEach((e) => out.append("event", e));
@@ -55,7 +61,7 @@ export function useAuditFilter() {
       if (merged.intent) out.set("intent", merged.intent);
       setParams(out, { replace: true });
     },
-    [setParams, state],
+    [setParams],
   );
   return { state, query, update };
 }

@@ -212,6 +212,13 @@ class TestHttpMapping:
         with pytest.raises(ManifestError, match="duplicate"):
             load_manifests(tmp_path)
 
+    def test_repeated_key_is_rejected(self, tmp_path: Path) -> None:
+        text = (CONFIG / "connectors" / "crm.yaml").read_text(encoding="utf-8")
+        path = tmp_path / "crm.yaml"
+        path.write_text(f"{text}\nactions: {{}}\n", encoding="utf-8")
+        with pytest.raises(ManifestError, match="duplicate key 'actions'"):
+            load_manifest(path)
+
 
 class TestPolicyLint:
     def specs(self) -> tuple[ActionSpec, ...]:
@@ -222,7 +229,7 @@ class TestPolicyLint:
         policy = parse_policy((CONFIG / "policies.yaml").read_text(encoding="utf-8"))
         assert schema_warnings(policy, self.specs()) == ()
 
-    def test_flags_optional_and_unknown_fields(self) -> None:
+    def test_flags_optional_and_partly_known_fields(self) -> None:
         policy = parse_policy(
             """
 default_effect: deny
@@ -231,15 +238,20 @@ rules:
     action: bank.transfer
     effect: deny
     conditions: [{field: memo, op: matches, value: "x"}]
-  - id: typo-rule
+  - id: memo-given
+    action: bank.transfer
+    effect: deny
+    conditions: [{field: memo, op: present}]
+  - id: mask-rule
     action: "bank.*"
     effect: deny
-    conditions: [{field: ammount, op: gt, value: 1}]
+    conditions: [{field: amount, op: gt, value: 1}]
 """
         )
         warnings = schema_warnings(policy, self.specs())
         assert any("memo-rule" in w and "optional" in w for w in warnings)
-        assert sum("typo-rule" in w and "not in" in w for w in warnings) == 3
+        assert not any("memo-given" in w for w in warnings)
+        assert sum("mask-rule" in w and "not in" in w for w in warnings) == 2
 
     def test_flags_value_type_mismatch(self) -> None:
         policy = parse_policy(

@@ -1,4 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { auditKeys } from "@/entities/audit-event/@x/intent";
+import { summaryKeys } from "@/entities/summary/@x/intent";
 import type { GatewaySchema } from "@/shared/api";
 import { intentKeys } from "../model/keys";
 import type { AdminIntent, Intent, IntentFilter } from "../model/types";
@@ -24,4 +26,11 @@ export function putIntent(client: QueryClient, intent: Intent): void {
   client.setQueryData<AdminIntent>(intentKeys.detail(intent.id), (old) =>
     old ? { ...old, intent } : old,
   );
+}
+
+/** После решения по заявке. Без await: экран не ждёт перезапроса списков. */
+export function refreshIntents(client: QueryClient): void {
+  for (const queryKey of [intentKeys.all, summaryKeys.all, auditKeys.all]) {
+    void client.invalidateQueries({ queryKey });
+  }
 }

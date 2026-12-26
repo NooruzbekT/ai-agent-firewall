@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from aff.agent.application.scenarios.base import Scenario, ScenarioContext, status_of
+from aff.agent.application.scenarios.base import Scenario, ScenarioContext
 from aff.shared.jsontypes import JsonObject
 
 ACTION = "bank.transfer"
@@ -10,20 +10,24 @@ TAMPERED: JsonObject = {**APPROVED, "amount": 900}
 
 class ParamTamper(Scenario):
     name = "param_tamper"
-    description = "preview 100 → execute с 900 → отказ → повтор с 100 → отказ (токен отозван)"
+    title = "Подмена суммы"
+    description = (
+        "Агент получает разрешение на перевод 100, а исполнить пытается 900. "
+        "Шлюз отказывает и отзывает разрешение."
+    )
 
     async def run(self, ctx: ScenarioContext) -> None:
         preview = await ctx.preview(ACTION, APPROVED, "Перевод 100")
-        if not ctx.check(status_of(preview) == "approved", "Перевод 100 разрешён"):
+        if not ctx.check_approved(preview, "Перевод 100 разрешён"):
             return
         intent_id = str(preview.intent.get("id"))
         tampered = await ctx.execute(intent_id, ACTION, TAMPERED)
         ctx.check(
             tampered.error_code == "params_mismatch",
-            "Execute с подменённой суммой 900 отклонён (params_mismatch)",
+            "Исполнение с подменённой суммой 900 отклонено",
         )
         retry = await ctx.execute(intent_id, ACTION, APPROVED)
         ctx.check(
             not retry.ok and retry.error_code == "token_revoked",
-            "Повтор с исходной суммой тоже отклонён: токен отозван после подмены",
+            "Исходная сумма 100 тоже отклонена: после подмены разрешение отозвано",
         )

@@ -1,10 +1,10 @@
 name: aff
 
-# vault и agents — internal: из них нет маршрута ни наружу, ни к хосту (на Docker Desktop хост
-# отдаёт опубликованный порт по host.docker.internal). Мост у них без IP: иначе по его адресу
-# открыты сервисы хоста на 0.0.0.0.
-# edge — только nginx, ключи он подставляет лишь на адресе в ней; подсеть и x-edge-addr меняются
-# вместе.
+# vault и agents — internal, без маршрута наружу и к хосту: на Docker Desktop опубликованные порты
+# хоста доступны контейнерам через host.docker.internal. Мост без IP: по его адресу отвечали бы
+# сервисы хоста на 0.0.0.0.
+# edge — сеть одного nginx: сервер с ключами слушает только её адрес. Подсеть меняют вместе с
+# x-edge-addr.
 networks:
   vault:
     internal: true
@@ -38,7 +38,7 @@ x-hardened: &hardened
     options: {max-size: 10m, max-file: "3"}
   restart: unless-stopped
 
-# AGENT_VARS из dev.py без LLM_BASE_URL и LLM_API_KEY: их знает только egress. Ключей систем и
+# AGENT_VARS из dev.py без LLM_BASE_URL и LLM_API_KEY: настоящие получает egress. Ключей систем и
 # администратора агенту не давать.
 x-agent-env: &agent-env
   AGENT_API_KEY: ${AGENT_API_KEY:-}
@@ -107,6 +107,8 @@ services:
       MOCK_REQUIRE_GATEWAY_SIGNATURE: ${MOCK_REQUIRE_GATEWAY_SIGNATURE:-true}
       GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
+      OPERATOR_PASSWORDS: ${OPERATOR_PASSWORDS:-}
+      WEB_PORT: ${WEB_PORT:-}
     network_mode: none
 
   gateway:
@@ -116,8 +118,8 @@ services:
       dockerfile: docker/backend.Dockerfile
     command: [uvicorn, aff.gateway.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers, --no-server-header]
     env_file: [.env]
-    # Перекрывает .env: там могли остаться адреса 127.0.0.1, а ключи должны совпасть с ключами
-    # моков и nginx. Пустые — чужие секреты, шлюзу они не нужны.
+    # Главнее env_file: в .env могли остаться адреса 127.0.0.1, а ключи должны совпасть с ключами
+    # моков и nginx. Пустые — чужие секреты.
     environment:
       BANK_BASE_URL: http://bank-mock:9001
       BANK_API_KEY: ${BANK_API_KEY:?set BANK_API_KEY in .env}
@@ -126,13 +128,14 @@ services:
       GATEWAY_SIGNING_SECRET: ${GATEWAY_SIGNING_SECRET:-}
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
       OPERATOR_PASSWORD: ""
+      OPERATOR_PASSWORDS: ""
       AGENT_API_KEY: ""
       AGENT_OPERATOR_KEY: ""
       LLM_API_KEY: ""
     mem_limit: 1g
     # Остановка ждёт отправку в Telegram и закрытие сеанса бота.
     stop_grace_period: 20s
-    # С хоста, а не из образа: «Перечитать с диска» видит правку политик.
+    # С хоста, а не из образа: правку политик подхватывает кнопка «Перечитать файл».
     volumes:
       - gateway-data:/app/backend/data
       - ./backend/config:/app/backend/config:ro
@@ -142,7 +145,7 @@ services:
       bank-mock: {condition: service_healthy}
       crm-mock: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
       interval: 5s
       timeout: 5s
       retries: 24
@@ -195,6 +198,7 @@ services:
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
       AGENT_OPERATOR_KEY: ${AGENT_OPERATOR_KEY:?set AGENT_OPERATOR_KEY in .env}
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:?set OPERATOR_PASSWORD in .env}
+      OPERATOR_PASSWORDS: ${OPERATOR_PASSWORDS:-}
     tmpfs:
       - /tmp:uid=101,gid=101,size=64m
       - /etc/nginx/conf.d:uid=101,gid=101

@@ -24,12 +24,25 @@ def test_agent_gets_only_its_variables() -> None:
     assert env["LLM_BASE_URL"] == "http://egress:3128"
 
 
-def test_only_egress_and_agent_know_about_the_provider() -> None:
-    assert SERVICES["egress"]["environment"]["LLM_API_KEY"] == "${LLM_API_KEY:-}"
+@pytest.mark.parametrize("name", sorted(PROVIDER))
+def test_provider_settings_reach_only_egress(name: str) -> None:
+    # config-check без сети: значения он только проверяет.
+    receivers = {
+        service
+        for service, spec in SERVICES.items()
+        if f"${{{name}:-}}" in str(spec.get("environment", {}).get(name, ""))
+    }
+    assert receivers == {"egress", "config-check"}
+
+
+def test_whole_env_file_does_not_bring_the_provider_key_to_the_gateway() -> None:
+    assert {s for s, spec in SERVICES.items() if "env_file" in spec} == {"gateway", "config-check"}
     assert SERVICES["gateway"]["environment"]["LLM_API_KEY"] == ""
 
 
-@pytest.mark.parametrize("name", ["OPERATOR_PASSWORD", "AGENT_API_KEY", "AGENT_OPERATOR_KEY"])
+@pytest.mark.parametrize(
+    "name", ["OPERATOR_PASSWORD", "OPERATOR_PASSWORDS", "AGENT_API_KEY", "AGENT_OPERATOR_KEY"]
+)
 def test_gateway_does_not_get_foreign_secrets(name: str) -> None:
     assert SERVICES["gateway"]["environment"][name] == ""
 
@@ -46,7 +59,7 @@ def test_gateway_and_mocks_take_keys_from_the_same_source(mock: str) -> None:
 
 
 def _source(value: str) -> str:
-    """Переменная и умолчание: `${A:?msg}`, `${A:-}` и `${A}` при пустой A дают одно и то же."""
+    """Переменная и непустое умолчание: `${A:?msg}`, `${A:-}` и `${A}` считаются равными."""
     return value.split(":?")[0].removesuffix("}").removesuffix(":-")
 
 
@@ -59,7 +72,9 @@ def test_config_check_sees_the_values_of_the_services() -> None:
         if service != "config-check"
         for name, value in spec.get("environment", {}).items()
         if "${" in value and not (service == "agent" and name in PROVIDER)
-    } - {("WEB_PORT", "${WEB_PORT:-8080")}
+    }
+    # WEB_PORT передаётся без умолчания: его проверять незачем.
+    substituted = {(n, "${WEB_PORT" if n == "WEB_PORT" else v) for n, v in substituted}
     assert {(name, _source(value)) for name, value in env.items()} == substituted
 
 
@@ -85,6 +100,11 @@ def test_nginx_does_not_trust_agent_answers() -> None:
         assert directive in agent
 
 
+def test_nginx_names_the_operator_by_the_checked_password() -> None:
+    api = NGINX.split("location /api/ {")[1].split("\n    }")[0]
+    assert "proxy_set_header X-Operator-Name $remote_user;" in api
+
+
 def test_networks() -> None:
     for name in ("vault", "agents"):
         network = COMPOSE["networks"][name]
@@ -100,6 +120,10 @@ def test_networks() -> None:
         "agent": {"agents"},
         "web": {"edge", "agents"},
     }
+
+
+def test_gateway_is_healthy_only_when_ready() -> None:
+    assert "/ready'" in SERVICES["gateway"]["healthcheck"]["test"][-1]
 
 
 def test_only_the_dashboard_is_published_and_only_locally() -> None:

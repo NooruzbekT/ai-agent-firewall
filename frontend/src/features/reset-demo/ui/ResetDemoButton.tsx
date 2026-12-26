@@ -15,14 +15,14 @@ export function ResetDemoButton() {
         open={open}
         title="Сбросить демо-данные?"
         confirmLabel="Сбросить"
-        tone="deny"
+        tone="primary"
         loading={reset.isPending}
         onCancel={() => setOpen(false)}
         onConfirm={() => reset.mutate(undefined, { onSettled: () => setOpen(false) })}
       >
         <p>
-          Банк и CRM вернутся к исходным данным, режимы сбоя выключатся. Журнал шлюза сохранится:
-          сброс тоже будет в нём записан.
+          Банк и CRM вернутся к исходным данным, учебные сбои выключатся. Заявки и журнал останутся,
+          сброс тоже попадёт в журнал.
         </p>
       </ConfirmDialog>
     </>

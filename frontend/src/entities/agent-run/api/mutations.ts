@@ -21,3 +21,16 @@ export function useStartRun({
     },
   });
 }
+
+export function useCancelRun() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrap(agent.POST("/runs/{run_id}/cancel", { params: { path: { run_id: id } } })),
+    meta: { errorTitle: "Запуск не остановлен" },
+    onSuccess: async (run) => {
+      client.setQueryData(runKeys.detail(run.id), run);
+      await client.invalidateQueries({ queryKey: runKeys.list() });
+    },
+  });
+}

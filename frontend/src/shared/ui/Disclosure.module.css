@@ -1,0 +1,34 @@
+.details {
+  min-width: 0;
+}
+
+.summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+  list-style: none;
+  cursor: pointer;
+}
+
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary:hover {
+  color: var(--text);
+}
+
+.chevron {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.details[open] .chevron {
+  transform: rotate(90deg);
+}
+
+.body {
+  margin-top: var(--sp-3);
+}

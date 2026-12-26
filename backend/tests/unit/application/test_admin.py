@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import pytest
 
+from aff.gateway.application.admin import probe
 from aff.gateway.application.admin.connectors import ListConnectors
 from aff.gateway.application.admin.demo import DemoControl
 from aff.gateway.application.admin.policies import PolicyAdmin
@@ -21,17 +24,23 @@ from aff.gateway.domain.errors import (
     DemoModeDisabledError,
     InvalidParamsError,
     InvalidStateError,
+    UpstreamError,
 )
 from aff.gateway.domain.policy.model import Policy, Rule
 from aff.gateway.domain.ports.connector import ResourceInfo
 from aff.gateway.domain.ports.policy_source import LoadedPolicy
 from aff.gateway.domain.value_objects.decision import Effect
+from aff.gateway.infrastructure.connectors.manifest import load_manifest
 from aff.gateway.infrastructure.connectors.registry import InMemoryConnectorRegistry
 from aff.gateway.infrastructure.connectors.schema_builder import PydanticParamsValidator
+from aff.mocks.common.settings import MockSettings
+from aff.shared.crypto import sha256_hex
 from aff.shared.jsontypes import JsonObject
 from tests.fakes.connectors import FakeConnector
 from tests.fakes.system import FixedClock, SeqIdGenerator
 from tests.fakes.uow import TEST_AUDIT_CHAIN, InMemoryAnchorStore, InMemoryUnitOfWorkFactory
+
+CONFIG = Path(__file__).parents[3] / "config"
 
 
 @dataclass
@@ -53,6 +62,12 @@ class ReadableConnector(FakeConnector):
         return self.healthy
 
 
+class SilentConnector(ReadableConnector):
+    async def read_resource(self, name: str) -> JsonObject:
+        await asyncio.sleep(60)
+        return {}
+
+
 @dataclass
 class DemoConnector(FakeConnector):
     modes: list[str] = field(default_factory=list)
@@ -65,6 +80,11 @@ class DemoConnector(FakeConnector):
 
     async def reset(self) -> None:
         self.modes.append("none")
+
+
+class BrokenReset(DemoConnector):
+    async def reset(self) -> None:
+        raise ConnectorUnavailableError
 
 
 def integrity(uow: InMemoryUnitOfWorkFactory) -> AuditIntegrity:
@@ -101,18 +121,31 @@ class TestDemoControl:
             await control.set_chaos("ledger", "none", by=ADMIN_ACTOR)
         with pytest.raises(InvalidStateError):
             await control.set_chaos("plain", "none", by=ADMIN_ACTOR)
-        disabled, _ = self.control(demo_mode=False)
+        disabled, disabled_uow = self.control(demo_mode=False)
         with pytest.raises(DemoModeDisabledError):
             await disabled.set_chaos("bank", "none", by=ADMIN_ACTOR)
         with pytest.raises(DemoModeDisabledError):
             await disabled.reset(by=ADMIN_ACTOR)
         assert uow.events() == []
+        assert disabled_uow.store.kv == {}
 
     async def test_reset_skips_connectors_without_controls(self) -> None:
         control, uow = self.control()
         outcomes = await control.reset(by=ADMIN_ACTOR)
         assert [(o.connector, o.ok) for o in outcomes] == [("bank", True)]
         assert uow.events() == ["demo_reset"]
+        assert uow.store.audit[0].event.data["limits_reset"] == ["bank"]
+        assert set(uow.store.kv) == {"pending_reset", "spending_reset:bank"}
+
+    async def test_failed_reset_keeps_the_limits(self) -> None:
+        uow = InMemoryUnitOfWorkFactory()
+        registry = InMemoryConnectorRegistry([BrokenReset("bank", ())])
+        control = DemoControl(uow=uow, audit=audit(), registry=registry, demo_mode=True)
+
+        await control.reset(by=ADMIN_ACTOR)
+
+        assert uow.store.audit[0].event.data["limits_reset"] == []
+        assert uow.store.kv == {}
 
 
 class FlakySource:
@@ -127,16 +160,17 @@ class FlakySource:
         return LoadedPolicy(policy, self.text)
 
 
+def policy_admin(source: FlakySource, uow: InMemoryUnitOfWorkFactory) -> PolicyAdmin:
+    specs = load_manifest(CONFIG / "connectors" / "bank.yaml").specs
+    registry = InMemoryConnectorRegistry([FakeConnector("bank", specs)])
+    return PolicyAdmin(holder=PolicyHolder(source, registry, agents=()), uow=uow, audit=audit())
+
+
 class TestPolicyAdmin:
     @pytest.mark.parametrize("error", [ValueError("bad yaml"), ValueError("cannot read: gone")])
     async def test_failed_reload_keeps_active_policy(self, error: Exception) -> None:
         source, uow = FlakySource(), InMemoryUnitOfWorkFactory()
-        admin = PolicyAdmin(
-            holder=PolicyHolder(source),
-            registry=InMemoryConnectorRegistry([]),
-            uow=uow,
-            audit=audit(),
-        )
+        admin = policy_admin(source, uow)
         source.error, source.text = error, "changed on disk"
 
         with pytest.raises(InvalidParamsError) as raised:
@@ -149,6 +183,48 @@ class TestPolicyAdmin:
         record = uow.store.audit[0].event
         assert str(record.event) == "policy_reloaded"
         assert record.data["ok"] is False
+        assert record.data["sha256"] == sha256_hex("default_effect: deny")
+
+    async def test_reload_records_both_fingerprints(self) -> None:
+        source, uow = FlakySource(), InMemoryUnitOfWorkFactory()
+        admin = policy_admin(source, uow)
+        source.text = "default_effect: require_approval"
+
+        active = await admin.reload(by=ADMIN_ACTOR)
+
+        assert active.sha256 == sha256_hex(source.text)
+        data = uow.store.audit[0].event.data
+        assert data["sha256"] == active.sha256
+        assert data["previous_sha256"] == sha256_hex("default_effect: deny")
+
+    async def test_startup_is_recorded_only_when_the_policy_differs(self) -> None:
+        source, uow = FlakySource(), InMemoryUnitOfWorkFactory()
+        await policy_admin(source, uow).record_startup()
+        await policy_admin(source, uow).record_startup()
+        assert uow.events() == ["policy_reloaded"]
+        first = uow.store.audit[0].event
+        assert (first.actor, first.data["reason"]) == ("gateway", "startup")
+        assert first.data["previous_sha256"] is None
+
+        source.text = "edited while the gateway was down"
+        await policy_admin(source, uow).record_startup()
+
+        second = uow.store.audit[1].event.data
+        assert second["sha256"] == sha256_hex(source.text)
+        assert second["previous_sha256"] == first.data["sha256"]
+
+    async def test_startup_after_a_refused_reload_is_compared_with_the_active_policy(self) -> None:
+        source, uow = FlakySource(), InMemoryUnitOfWorkFactory()
+        admin = policy_admin(source, uow)
+        await admin.record_startup()
+        source.error = ValueError("bad yaml")
+        with pytest.raises(InvalidParamsError):
+            await admin.reload(by=ADMIN_ACTOR)
+        source.error = None
+
+        await policy_admin(source, uow).record_startup()
+
+        assert len(uow.store.audit) == 2
 
 
 class TestReads:
@@ -204,6 +280,50 @@ class TestReads:
         for _ in range(2):
             broken = (await summary()).audit
             assert (broken.valid, broken.broken_at) == (False, 4)
+
+    def test_slow_target_is_told_from_a_silent_one(self) -> None:
+        mock = MockSettings(service="bank", api_key="k", db_path="")
+        assert mock.slow_delay_seconds < probe.READ_TIMEOUT < mock.timeout_delay_seconds
+
+    async def test_silent_system_does_not_hold_the_summary(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(probe, "READ_TIMEOUT", 0.05)
+        registry = InMemoryConnectorRegistry([SilentConnector("a", ()), ReadableConnector("b", ())])
+        uow = InMemoryUnitOfWorkFactory()
+
+        async with asyncio.timeout(2):
+            summary = await GetSummary(
+                uow=uow, registry=registry, integrity=integrity(uow), clock=FixedClock()
+            )()
+
+        assert [(r.connector, r.error) for r in summary.resources] == [
+            ("a", "connector_unavailable"),
+            ("b", None),
+        ]
+
+    @pytest.mark.parametrize(
+        ("connector", "error"),
+        [
+            (ReadableConnector("a", ()), None),
+            (ReadableConnector("a", (), healthy=False), "connector_unavailable"),
+            (ReadableConnector("a", (), read_error=UpstreamError()), "upstream_error"),
+        ],
+    )
+    async def test_connector_is_healthy_only_when_its_reads_pass(
+        self, connector: FakeConnector, error: str | None
+    ) -> None:
+        registry = InMemoryConnectorRegistry([connector])
+        catalog = ActionCatalog(
+            uow=InMemoryUnitOfWorkFactory(),
+            registry=registry,
+            validator=PydanticParamsValidator(),
+            audit=audit(),
+        )
+
+        (status,) = await ListConnectors(registry=registry, catalog=catalog, demo_mode=True)()
+
+        assert (status.healthy, status.error) == (error is None, error)
 
     async def test_connector_status_survives_failing_health(self) -> None:
         uow = InMemoryUnitOfWorkFactory()

@@ -58,6 +58,25 @@ async def test_approved_execution_trail(gateway: Gateway) -> None:
     assert by_event["token_issued"].request_id == "req-approve"
 
 
+async def test_preview_events_carry_the_request_id(gateway: Gateway) -> None:
+    response = await gateway.client.post(
+        "/v1/intents/preview",
+        json={"action": "bank.transfer", "params": TRANSFER},
+        headers={"X-Request-Id": "req-preview"},
+    )
+    assert response.status_code == 200
+
+    records = await gateway.audit()
+
+    assert [e for e, _ in trail(records)] == [
+        "agent_request",
+        "policy_evaluated",
+        "shadow_executed",
+        "token_issued",
+    ]
+    assert {r.event.request_id for r in records} == {"req-preview"}
+
+
 async def test_rejection_trail(gateway: Gateway) -> None:
     intent_id = await pending(gateway)
     rejected = await gateway.operator.post(

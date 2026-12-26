@@ -7,7 +7,7 @@ export function ConnectorsPage() {
     <Page>
       <PageHeader
         title="Коннекторы"
-        description="Целевые системы за шлюзом. Ключи к ним есть только у шлюза."
+        description="Банк и CRM за шлюзом. Ключи к ним есть только у шлюза."
         actions={<ResetDemoButton />}
       />
       <ConnectorsGrid />

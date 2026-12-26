@@ -7,16 +7,18 @@ from typing import Annotated
 from pydantic import AfterValidator, ConfigDict, Field, JsonValue
 
 from aff.gateway.application.dto import IntentResult
-from aff.gateway.domain.entities.intent import Intent
+from aff.gateway.domain.entities.intent import Intent, binding_code
 from aff.gateway.domain.entities.operation import Operation
 from aff.gateway.domain.services.redaction import redact_object, visible_diff
 from aff.gateway.domain.value_objects.decision import Effect
 from aff.gateway.domain.value_objects.enums import (
+    ClosedReason,
     IntentStatus,
     OperationStatus,
     Reversibility,
     Simulation,
 )
+from aff.gateway.domain.value_objects.preview import VERSION_LENGTH
 from aff.gateway.domain.value_objects.risk import RiskLevel
 from aff.gateway.presentation.http.schemas.convert import jsonable
 from aff.shared.api import ApiModel
@@ -41,8 +43,8 @@ def _canonicalizable(params: dict[str, JsonValue]) -> dict[str, JsonValue]:
 Params = Annotated[
     dict[str, JsonValue], Field(max_length=MAX_PARAM_KEYS), AfterValidator(_canonicalizable)
 ]
-# Обоснование выводится в карточку подтверждения: переводы строк нарисовали бы там
-# поддельный блок «Параметры».
+# Обоснование видит человек, который решает: переводами строк агент нарисовал бы в карточке
+# поддельные строки шлюза.
 Reason = Annotated[str, Field(max_length=MAX_REASON), AfterValidator(visible_line)]
 
 
@@ -56,6 +58,17 @@ class PreviewRequest(ApiModel):
 class CancelRequest(ApiModel):
     model_config = ConfigDict(extra="forbid")
     reason: Reason | None = None
+
+
+class ApproveRequest(ApiModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_version: Annotated[
+        str | None,
+        Field(
+            pattern=rf"^[0-9a-f]{{{VERSION_LENGTH}}}$",
+            description="intent.preview.version, который видел оператор; другой — 409",
+        ),
+    ] = None
 
 
 class ExecuteRequest(ApiModel):
@@ -91,6 +104,9 @@ class PreviewView(ApiModel):
     would_succeed: bool
     effects: EffectsView
     error: str | None = None
+    version: Annotated[
+        str | None, Field(description="Отпечаток для approve; в ответах агенту — null")
+    ] = None
 
 
 class RiskView(ApiModel):
@@ -116,6 +132,9 @@ class IntentView(ApiModel):
     decided_at: datetime | None = None
     expires_at: datetime | None = None
     cancel_reason: str | None = None
+    closed_reason: Annotated[
+        ClosedReason | None, Field(description="Заполнена, когда статус `invalidated`")
+    ] = None
     session: str
 
     @classmethod
@@ -128,10 +147,12 @@ class IntentView(ApiModel):
         score: int | None = risk.score
         level, factors = risk.level, risk.factors
         decided_by = intent.decided_by
+        version: str | None = preview.version
         if agent_fields is not None:
             before = redact_object(before, agent_fields)
             after = redact_object(after, agent_fields)
             diff = visible_diff(diff, agent_fields)
+            version = None
             score, level, factors = None, risk.agent_level, risk.factors_for_agent
             decided_by = AGENT_DECIDED_BY if decided_by is not None else None
         return cls.model_validate(
@@ -163,6 +184,7 @@ class IntentView(ApiModel):
                         ],
                     },
                     "error": preview.error,
+                    "version": version,
                 },
                 "risk": {
                     "score": score,
@@ -177,6 +199,7 @@ class IntentView(ApiModel):
                 "expires_at": intent.expires_at,
                 "binding_code": intent.binding_code,
                 "cancel_reason": intent.cancel_reason,
+                "closed_reason": intent.closed_reason,
                 "session": intent.session,
             }
         )
@@ -201,7 +224,7 @@ SNAPSHOTS = frozenset({"before", "after"})
 
 
 class CompensationView(ApiModel):
-    """Снимки — данные цели (у агента — по `agent_fields`); `error` — код шлюза."""
+    """Снимки — данные цели (у агента — по `agent_fields`); `error` — код шлюза или цели."""
 
     succeeded: bool
     before: dict[str, JsonValue] = Field(default_factory=dict)
@@ -212,11 +235,13 @@ class CompensationView(ApiModel):
 class OperationView(ApiModel):
     id: str
     intent_id: str
+    binding_code: str
     action: str
     params: dict[str, JsonValue]
     status: OperationStatus
     result: dict[str, JsonValue] | None = None
     compensation: CompensationView | None = None
+    updated_at: datetime
     executed_at: datetime | None = None
     rolled_back_at: datetime | None = None
 
@@ -227,7 +252,7 @@ class OperationView(ApiModel):
         if agent_fields is not None:
             result = redact_object(result, agent_fields)
             if compensation is not None:
-                # Снимки до и после — данные цели; succeeded и error — итог шлюза.
+                # Скрываются только снимки: succeeded и error данных цели не содержат.
                 compensation = {
                     key: redact_object(value, agent_fields)
                     if key in SNAPSHOTS and isinstance(value, Mapping)
@@ -238,11 +263,13 @@ class OperationView(ApiModel):
             {
                 "id": operation.id,
                 "intent_id": operation.intent_id,
+                "binding_code": binding_code(operation.intent_id),
                 "action": str(operation.action),
                 "params": jsonable(operation.params),
                 "status": str(operation.status),
                 "result": jsonable(result) if result else None,
                 "compensation": jsonable(compensation),
+                "updated_at": operation.updated_at,
                 "executed_at": operation.executed_at,
                 "rolled_back_at": operation.rolled_back_at,
             }

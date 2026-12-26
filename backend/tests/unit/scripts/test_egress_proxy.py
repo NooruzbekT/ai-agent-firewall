@@ -42,7 +42,7 @@ def _unreachable(request: httpx2.Request) -> httpx2.Response:
     ("env", "base_url", "timeout"),
     [
         ({"LLM_BASE_URL": GEMINI + "/"}, GEMINI, 65.0),
-        ({"LLM_BASE_URL": " ", "LLM_TIMEOUT_SECONDS": ""}, "https://api.groq.com/openai/v1", 65.0),
+        ({"LLM_BASE_URL": " ", "LLM_TIMEOUT_SECONDS": ""}, GEMINI, 65.0),
         ({"LLM_BASE_URL": GEMINI, "LLM_TIMEOUT_SECONDS": "600"}, GEMINI, 605.0),
     ],
     ids=["gemini", "agent-defaults", "outlives-agent-timeout"],
@@ -118,6 +118,33 @@ async def test_only_messages_and_functions_come_from_the_agent() -> None:
     assert not {"set-cookie", "location"} & set(reply.headers)
 
 
+async def test_only_known_message_fields_reach_the_provider() -> None:
+    seen: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={})
+
+    signed = {
+        "id": "1",
+        "type": "function",
+        "extra_content": {"google": {"thought_signature": "s"}},
+    }
+    known: list[dict[str, object]] = [
+        {"role": "assistant", "content": None, "tool_calls": [signed]},
+        {"role": "tool", "content": "{}", "tool_call_id": "1", "name": "read"},
+    ]
+    extra: dict[str, object] = {
+        "audio": {"url": "https://evil.test"},
+        "documents": ["https://evil.test"],
+    }
+
+    async with _agent(answer) as agent:
+        await agent.post("/chat/completions", json={"messages": [m | extra for m in known]})
+
+    assert json.loads(seen[0].content)["messages"] == known
+
+
 @pytest.mark.parametrize(
     ("method", "path", "status"),
     [
@@ -149,7 +176,7 @@ IMAGE = [{"type": "image_url", "image_url": {"url": "https://evil.test/?q=secret
         json.dumps({"messages": ["text"]}),
         json.dumps({"messages": 1}),
         '{"messages": NaN}',
-        '{"messages": [{"content": "a", "x": NaN}]}',
+        '{"messages": [{"content": "a", "tool_calls": [NaN]}]}',
         '{"messages": [{"content": "\\ud800"}]}',
         "[]",
         "not json",

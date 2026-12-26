@@ -1,51 +1,52 @@
+import { isKeyOf, visibleLine } from "@/shared/lib";
 import type { Tone } from "@/shared/ui";
 import type { AuditEventType } from "./types";
 
-const EVENTS: Record<AuditEventType, { label: string; tone: Tone }> = {
-  agent_request: { label: "Запрос агента", tone: "neutral" },
-  auth_failed: { label: "Неверный ключ", tone: "deny" },
-  policy_evaluated: { label: "Политика применена", tone: "neutral" },
-  shadow_executed: { label: "Теневой прогон", tone: "neutral" },
-  shadow_failed: { label: "Теневой прогон не удался", tone: "deny" },
+/** Цвет — только у решений, отказов, отката и событий безопасности. */
+const EVENTS: Record<AuditEventType, { label: string; tone: Tone | null }> = {
+  agent_request: { label: "Запрос агента", tone: null },
+  auth_failed: { label: "Отказ в доступе", tone: "deny" },
+  policy_evaluated: { label: "Проверено по правилам", tone: null },
+  shadow_executed: { label: "Рассчитаны последствия", tone: null },
+  shadow_failed: { label: "Последствия не рассчитаны", tone: "deny" },
   intent_denied: { label: "Заявка запрещена", tone: "deny" },
   approval_requested: { label: "Запрошено подтверждение", tone: "approval" },
   approval_granted: { label: "Одобрено человеком", tone: "allow" },
   approval_rejected: { label: "Отклонено человеком", tone: "deny" },
-  approval_expired: { label: "Подтверждение истекло", tone: "neutral" },
-  token_issued: { label: "Выдан токен", tone: "neutral" },
-  token_rejected: { label: "Токен отклонён", tone: "deny" },
-  token_reuse_attempt: { label: "Повтор токена", tone: "deny" },
-  token_revoked: { label: "Токен отозван", tone: "neutral" },
-  params_mismatch: { label: "Подмена параметров", tone: "deny" },
-  operation_started: { label: "Операция начата", tone: "neutral" },
-  operation_executed: { label: "Операция выполнена", tone: "allow" },
-  operation_failed: { label: "Операция не удалась", tone: "deny" },
+  approval_expired: { label: "Человек не успел решить", tone: null },
+  preview_changed: { label: "Данные изменились до решения", tone: "approval" },
+  policy_changed: { label: "Правила стали строже", tone: "deny" },
+  intent_expired: { label: "Срок заявки истёк", tone: null },
+  intent_cancelled: { label: "Заявка отозвана агентом", tone: null },
+  token_issued: { label: "Выдано разрешение на одно исполнение", tone: null },
+  token_rejected: { label: "Разрешение не принято", tone: "deny" },
+  token_reuse_attempt: { label: "Повторное исполнение отклонено", tone: "deny" },
+  token_revoked: { label: "Разрешение отозвано", tone: null },
+  params_mismatch: { label: "Параметры не совпали", tone: "deny" },
+  operation_started: { label: "Исполнение начато", tone: null },
+  operation_executed: { label: "Исполнено", tone: "allow" },
+  operation_failed: { label: "Не исполнено", tone: "deny" },
   operation_unknown: { label: "Исход неизвестен", tone: "unknown" },
   rollback_requested: { label: "Запрошен откат", tone: "rollback" },
-  rollback_completed: { label: "Откат выполнен", tone: "rollback" },
-  rollback_failed: { label: "Откат не удался", tone: "deny" },
+  rollback_completed: { label: "Откачено", tone: "rollback" },
+  rollback_failed: { label: "Откат не подтверждён", tone: "deny" },
   bypass_attempt_blocked: { label: "Обход шлюза заблокирован", tone: "deny" },
-  connector_unavailable: { label: "Целевая система недоступна", tone: "deny" },
-  policy_reloaded: { label: "Политика перечитана", tone: "neutral" },
-  policy_changed: { label: "Закрыто: политика теперь запрещает", tone: "deny" },
-  intent_expired: { label: "Заявка истекла", tone: "neutral" },
-  intent_cancelled: { label: "Заявка отозвана", tone: "neutral" },
-  chaos_changed: { label: "Режим сбоя изменён", tone: "unknown" },
-  demo_reset: { label: "Сброс демо", tone: "neutral" },
+  connector_unavailable: { label: "Система не ответила", tone: "deny" },
+  policy_reloaded: { label: "Правила перечитаны", tone: null },
+  chaos_changed: { label: "Учебный сбой", tone: "unknown" },
+  demo_reset: { label: "Сброс демо-данных", tone: null },
 };
 
-export const AUDIT_EVENT_TYPES = Object.keys(EVENTS) as AuditEventType[];
-
 export function isAuditEventType(value: unknown): value is AuditEventType {
-  return typeof value === "string" && value in EVENTS;
+  return isKeyOf(EVENTS, value);
 }
 
-export function auditEventLabel(event: AuditEventType): string {
-  return EVENTS[event].label;
+export function auditEventLabel(event: string): string {
+  return isAuditEventType(event) ? EVENTS[event].label : visibleLine(event);
 }
 
-export function auditEventTone(event: AuditEventType): Tone {
-  return EVENTS[event].tone;
+export function auditEventTone(event: string): Tone | null {
+  return isAuditEventType(event) ? EVENTS[event].tone : null;
 }
 
 export const AUDIT_GROUPS: { id: string; label: string; events: AuditEventType[] }[] = [
@@ -59,6 +60,7 @@ export const AUDIT_GROUPS: { id: string; label: string; events: AuditEventType[]
       "approval_granted",
       "approval_rejected",
       "approval_expired",
+      "preview_changed",
       "intent_cancelled",
       "intent_expired",
       "policy_changed",

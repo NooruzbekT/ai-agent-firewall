@@ -10,6 +10,7 @@ from aff.gateway.application.admin.demo import DemoControl
 from aff.gateway.application.admin.policies import PolicyAdmin
 from aff.gateway.application.admin.queries import AdminQueries
 from aff.gateway.application.admin.summary import GetSummary
+from aff.gateway.application.audit import ADMIN_ACTOR
 from aff.gateway.application.auth import (
     AdminAuthenticator,
     AgentAuthenticator,
@@ -24,16 +25,19 @@ from aff.gateway.application.intents.execute import ExecuteIntent
 from aff.gateway.application.intents.get import GetIntent
 from aff.gateway.application.intents.preview import PreviewIntent
 from aff.gateway.application.intents.revoke import RevokeIntent
+from aff.gateway.application.metrics import CollectMetrics
 from aff.gateway.application.operations.reconcile import ReconcileOperation
 from aff.gateway.application.operations.rollback import RollbackOperation
+from aff.gateway.application.rate_limit import RequestRateLimit
+from aff.gateway.application.readiness import CheckReadiness
 from aff.gateway.application.reads.read_resource import ReadResource
-from aff.gateway.domain.errors import UnauthorizedError
+from aff.gateway.domain.errors import InvalidParamsError, RateLimitedError, UnauthorizedError
 from aff.gateway.presentation.http.middleware import request_id_of
+from aff.shared.ids import OPERATOR_NAME
 from aff.shared.jsontypes import JsonObject
 
 AGENT_PREFIX = "/v1/"
 AGENT_KEY_HEADER = "X-Agent-Key"
-ADMIN_KEY_HEADER = "X-Admin-Key"
 
 
 class GatewayServices(Protocol):
@@ -59,6 +63,8 @@ class GatewayServices(Protocol):
     def rollback_operation(self) -> RollbackOperation: ...
     @property
     def read_resource(self) -> ReadResource: ...
+    @property
+    def rate_limit(self) -> RequestRateLimit: ...
 
 
 class AdminServices(Protocol):
@@ -86,6 +92,12 @@ class AdminServices(Protocol):
     def rollback_operation(self) -> RollbackOperation: ...
     @property
     def reconcile_operation(self) -> ReconcileOperation: ...
+    @property
+    def rate_limit(self) -> RequestRateLimit: ...
+    @property
+    def check_readiness(self) -> CheckReadiness: ...
+    @property
+    def collect_metrics(self) -> CollectMetrics: ...
 
 
 def get_services(request: Request) -> GatewayServices:
@@ -102,11 +114,13 @@ ServicesDep = Annotated[GatewayServices, Depends(get_services)]
 async def authenticate_agent(
     request: Request, services: GatewayServices, key: str | None
 ) -> AgentContext | None:
-    """None — после записи `auth_failed`."""
+    """None — после записи `auth_failed`; сверх лимита частоты — RateLimitedError."""
     request_id = request_id_of(request.scope)
     agent_id = services.authenticator.authenticate(key)
-    if agent_id is not None:
-        return AgentContext(agent_id=agent_id, request_id=request_id)
+    agent = AgentContext(agent_id=agent_id, request_id=request_id) if agent_id else None
+    await services.rate_limit.admit(agent)
+    if agent is not None:
+        return agent
     await services.record_auth_failure(
         method=request.method,
         path=request.url.path,
@@ -144,7 +158,12 @@ async def audit_rejected_call(request: Request, outcome: str, data: JsonObject) 
     services = get_services(request)
     agent = getattr(request.state, "agent", None)
     if not isinstance(agent, AgentContext):
-        agent = await authenticate_agent(request, services, request.headers.get(AGENT_KEY_HEADER))
+        key = request.headers.get(AGENT_KEY_HEADER)
+        try:
+            agent = await authenticate_agent(request, services, key)
+        except RateLimitedError:
+            # Ответ уже выбран (404, 422); отказ учтён в сводке лимита.
+            return
         if agent is None:
             return
     route = request.scope.get("route")
@@ -171,9 +190,12 @@ async def current_admin(
     request: Request,
     services: AdminServicesDep,
     x_admin_key: Annotated[str | None, Header()] = None,
-) -> None:
+    x_operator_name: Annotated[str | None, Header(include_in_schema=False)] = None,
+) -> str:
+    """Подпись решения. Имя ставит прокси дашборда, верят ему только вместе с ключом."""
     if services.admin_authenticator.authenticate(x_admin_key):
-        return
+        return _operator_actor(x_operator_name)
+    await services.rate_limit.admit(None)
     await services.record_auth_failure(
         method=request.method,
         path=request.url.path,
@@ -181,3 +203,14 @@ async def current_admin(
         request_id=request_id_of(request.scope),
     )
     raise UnauthorizedError("Missing or invalid X-Admin-Key")
+
+
+OperatorDep = Annotated[str, Depends(current_admin)]
+
+
+def _operator_actor(name: str | None) -> str:
+    if name is None:
+        return ADMIN_ACTOR
+    if not OPERATOR_NAME.fullmatch(name):
+        raise InvalidParamsError(details={"X-Operator-Name": OPERATOR_NAME.pattern})
+    return f"web:{name}"

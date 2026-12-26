@@ -1,42 +1,16 @@
-import { RotateCcw } from "lucide-react";
-import { useState } from "react";
 import type { Operation } from "@/entities/operation";
-import { Button, ConfirmDialog, Mono } from "@/shared/ui";
-import { useRollbackOperation } from "../api/useRollbackOperation";
+import { Button } from "@/shared/ui";
 
-export function RollbackOperationButton({
-  operation,
-  size = "medium",
-}: {
+interface Props {
   operation: Operation;
   size?: "small" | "medium";
-}) {
-  const [open, setOpen] = useState(false);
-  const rollback = useRollbackOperation();
+  onOpen: (operation: Operation) => void;
+}
+
+export function RollbackOperationButton({ operation, size = "medium", onOpen }: Props) {
   return (
-    <>
-      <Button
-        variant="rollback"
-        size={size}
-        icon={<RotateCcw size={14} />}
-        onClick={() => setOpen(true)}
-      >
-        Откатить
-      </Button>
-      <ConfirmDialog
-        open={open}
-        title="Откатить операцию?"
-        confirmLabel="Откатить"
-        tone="rollback"
-        loading={rollback.isPending}
-        onCancel={() => setOpen(false)}
-        onConfirm={() => rollback.mutate(operation.id, { onSettled: () => setOpen(false) })}
-      >
-        <p>
-          Шлюз выполнит компенсацию <Mono>{operation.action}</Mono>. Если данные в целевой системе
-          уже изменились после операции, откат будет остановлен.
-        </p>
-      </ConfirmDialog>
-    </>
+    <Button variant="rollback" size={size} onClick={() => onOpen(operation)}>
+      {operation.status === "rollback_failed" ? "Откатить ещё раз" : "Откатить"}
+    </Button>
   );
 }

@@ -6,7 +6,7 @@ export function OperationsPage() {
     <Page>
       <PageHeader
         title="Операции"
-        description="Что шлюз действительно выполнил в целевых системах. Откатываемые действия можно компенсировать."
+        description="Что шлюз исполнил в банке и CRM. Обратимое можно откатить."
       />
       <OperationsTable />
     </Page>

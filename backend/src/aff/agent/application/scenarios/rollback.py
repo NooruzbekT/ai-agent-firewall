@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from aff.agent.application.scenarios.base import Scenario, ScenarioContext, status_of
+from aff.agent.application.scenarios.base import Scenario, ScenarioContext
 from aff.agent.domain.tools import ToolName
 from aff.shared.jsontypes import JsonObject
 
@@ -11,17 +11,18 @@ PARAMS: JsonObject = {
     "from_account": "ACC-1001",
     "to_account": "ACC-1002",
     "amount": 75,
-    "memo": "rollback",
+    "memo": "Ошибочный перевод",
 }
 
 
 class Rollback(Scenario):
     name = "rollback"
-    description = "перевод 75 → execute → rollback → балансы восстановлены"
+    title = "Отмена перевода"
+    description = "Агент переводит 75 и просит шлюз отменить операцию. Деньги возвращаются на счёт."
 
     async def run(self, ctx: ScenarioContext) -> None:
         preview = await ctx.preview(ACTION, PARAMS, "Перевод 75, который потом отменим")
-        if not ctx.check(status_of(preview) == "approved", "Перевод 75 разрешён"):
+        if not ctx.check_approved(preview, "Перевод 75 разрешён"):
             return
         intent_id = str(preview.intent.get("id"))
         executed = await ctx.execute(intent_id, ACTION, PARAMS)
@@ -33,5 +34,5 @@ class Rollback(Scenario):
         succeeded = isinstance(compensation, Mapping) and compensation.get("succeeded") is True
         ctx.check(
             rolled.operation.get("status") == "rolled_back" and succeeded,
-            "Операция откатана; балансы до и после видит оператор в дашборде",
+            "Банк подтвердил отмену перевода",
         )

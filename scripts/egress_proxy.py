@@ -27,7 +27,8 @@ CONNECT_TIMEOUT_SECONDS = 10.0
 # Первым срабатывает таймаут агента: его он не повторяет, а 504 от прокси повторил бы.
 TIMEOUT_MARGIN_SECONDS = 5.0
 PASSED_HEADERS = ("content-type", "retry-after")
-PASSED_FIELDS = ("messages", "tools", "tool_choice")
+TOOL_FIELDS = ("tools", "tool_choice")
+MESSAGE_FIELDS = ("role", "content", "name", "tool_calls", "tool_call_id")
 
 log = logging.getLogger("egress")
 
@@ -68,17 +69,20 @@ class Upstream:
 
 def llm_request(raw: bytes, model: str) -> bytes:
     """Запрос агента без того, с чем провайдер сам пошёл бы в сеть: ссылок на картинки и файлы в
-    `content`, серверных инструментов (`type` не `function`), полей вроде `search_settings`."""
+    `content`, серверных инструментов (`type` не `function`), прочих полей запроса и сообщений."""
     body = json.loads(raw)
     if not isinstance(body, dict):
         raise ValueError("body must be an object")
+    messages = []
     for message in body.get("messages") or ():
         if not isinstance(message.get("content"), str | None):
             raise ValueError("message content must be text")
+        messages.append({name: message[name] for name in MESSAGE_FIELDS if name in message})
     for tool in body.get("tools") or ():
         if tool["type"] != "function":
             raise ValueError("only function tools are allowed")
-    passed = {"model": model} | {name: body[name] for name in PASSED_FIELDS if name in body}
+    passed = {"model": model, "messages": messages}
+    passed |= {name: body[name] for name in TOOL_FIELDS if name in body}
     return json.dumps(passed, ensure_ascii=False, allow_nan=False).encode()
 
 

@@ -1,6 +1,6 @@
-.result {
+.report {
   display: grid;
-  gap: var(--sp-3);
+  gap: var(--sp-4);
 }
 
 .verdict {
@@ -10,7 +10,16 @@
 }
 
 .target {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  width: 46%;
   overflow-wrap: anywhere;
+}
+
+.report [data-outcome="allowed"] {
+  color: var(--deny-ink);
+  font-weight: 600;
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--fs-s);
 }

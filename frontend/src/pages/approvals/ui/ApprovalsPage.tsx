@@ -2,29 +2,36 @@ import { useQuery } from "@tanstack/react-query";
 import { summaryQueries } from "@/entities/summary";
 import { ApprovalQueue, WithdrawnIntents } from "@/widgets/approval-queue";
 import { ApprovalMetrics } from "@/widgets/stats-overview";
-import { Page, PageGrid, PageHeader, Panel, Skeleton, Stack } from "@/shared/ui";
+import { ErrorState, Page, PageHeader, Panel, Skeleton } from "@/shared/ui";
+import styles from "./ApprovalsPage.module.css";
 
 export function ApprovalsPage() {
-  const summary = useQuery(summaryQueries.summary());
+  const { data, isPending, error, refetch } = useQuery(summaryQueries.summary());
   return (
     <Page>
       <PageHeader
         title="Подтверждения"
-        description="Действия, которые политика не может решить сама. Те же заявки приходят оператору в Telegram."
+        description="Эти действия шлюз не исполнит без вас. Если подключён Telegram, те же заявки приходят и туда."
       />
-      <PageGrid columns="minmax(0, 1fr) 320px">
+      <div className={styles.grid}>
         <ApprovalQueue />
-        <Stack>
-          <Panel title="Решения людей">
-            {summary.data ? (
-              <ApprovalMetrics stats={summary.data.approvals} />
+        <div className={styles.side}>
+          <Panel title="Решения за сутки">
+            {data ? (
+              <ApprovalMetrics stats={data.approvals} />
+            ) : isPending ? (
+              <Skeleton lines={2} />
             ) : (
-              <Skeleton lines={3} />
+              <ErrorState
+                title="Сводка не загрузилась"
+                error={error}
+                onRetry={() => void refetch()}
+              />
             )}
           </Panel>
           <WithdrawnIntents />
-        </Stack>
-      </PageGrid>
+        </div>
+      </div>
     </Page>
   );
 }

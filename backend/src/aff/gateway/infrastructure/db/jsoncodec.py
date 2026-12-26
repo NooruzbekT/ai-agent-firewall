@@ -39,7 +39,11 @@ def dumps(value: JsonValue) -> str:
     return _encode(value)
 
 
+def _reject_constant(name: str) -> JsonValue:
+    raise ValueError(f"{name} is not valid JSON")
+
+
 def loads(text: str) -> JsonValue:
     """Любое нецелое число возвращается как Decimal, поэтому `250.00` сохраняет два знака."""
-    result: JsonValue = json.loads(text, parse_float=Decimal)
+    result: JsonValue = json.loads(text, parse_float=Decimal, parse_constant=_reject_constant)
     return result

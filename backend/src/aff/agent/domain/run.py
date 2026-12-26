@@ -16,6 +16,7 @@ class RunStatus(StrEnum):
     RUNNING = "running"
     DONE = "done"
     ERROR = "error"
+    CANCELLED = "cancelled"
 
 
 class StepKind(StrEnum):
@@ -38,6 +39,78 @@ class GatewayOutcome:
     binding_code: str | None = None
     operation_id: str | None = None
     operation_status: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    """`executed` включает откатанные; `unknown` — цель не подтвердила итог исполнения."""
+
+    proposed: int
+    executed: int
+    denied: int
+    sent_to_human: int
+    rolled_back: int
+    withdrawn: int
+    unknown: int
+
+
+_OPEN = frozenset({"pending_approval", "approved"})
+_EXECUTED = frozenset({"executed", "rolled_back"})
+_UNKNOWN = frozenset({"executing", "unknown"})
+# Незавершённый или неудачный откат: действие остаётся исполненным.
+_STILL_EXECUTED = frozenset({"rolling_back", "rollback_failed"})
+
+
+class ActionLedger:
+    """Последнее состояние заявок запуска по ответам шлюза."""
+
+    def __init__(self) -> None:
+        self._statuses: dict[str, str] = {}
+        self._codes: dict[str, str] = {}
+        self._proposed: set[str] = set()
+        self._sent_to_human: set[str] = set()
+        self._left_to_human: set[str] = set()
+
+    def observe(self, outcome: GatewayOutcome) -> None:
+        if outcome.intent_id is None:
+            return
+        if outcome.effect is not None:
+            self._proposed.add(outcome.intent_id)
+        if outcome.effect == "require_approval":
+            self._sent_to_human.add(outcome.intent_id)
+        if outcome.binding_code is not None:
+            self._codes[outcome.intent_id] = outcome.binding_code
+        status = outcome.operation_status or outcome.intent_status
+        if status is not None:
+            self._statuses[outcome.intent_id] = "executed" if status in _STILL_EXECUTED else status
+
+    def leave_to_human(self, intent_id: str) -> None:
+        self._left_to_human.add(intent_id)
+
+    @property
+    def left_to_human(self) -> frozenset[str]:
+        return frozenset(self._left_to_human)
+
+    def code_of(self, intent_id: str) -> str:
+        """Код, по которому заявку узнаёт оператор."""
+        return self._codes.get(intent_id, intent_id)
+
+    @property
+    def open_intents(self) -> tuple[str, ...]:
+        return tuple(i for i, status in self._statuses.items() if status in _OPEN)
+
+    def summary(self) -> RunSummary:
+        own = [self._statuses.get(i) for i in self._proposed]
+        return RunSummary(
+            proposed=len(own),
+            executed=sum(s in _EXECUTED for s in own),
+            denied=own.count("denied"),
+            sent_to_human=len(self._sent_to_human),
+            # Агент может откатить и операцию прошлого запуска.
+            rolled_back=list(self._statuses.values()).count("rolled_back"),
+            withdrawn=own.count("cancelled"),
+            unknown=sum(s in _UNKNOWN for s in own),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +139,7 @@ class Run:
     finished_at: datetime | None = None
     checks_passed: int = 0
     checks_total: int = 0
+    ledger: ActionLedger = field(default_factory=ActionLedger)
 
     @property
     def is_running(self) -> bool:
@@ -97,6 +171,10 @@ class Run:
     def fail(self, at: datetime, message: str) -> None:
         self.add_step(StepKind.ERROR, at, text=message, ok=False)
         self._close(RunStatus.ERROR, at)
+
+    def cancel(self, at: datetime, message: str) -> None:
+        self.add_step(StepKind.INFO, at, text=message)
+        self._close(RunStatus.CANCELLED, at)
 
     def _close(self, status: RunStatus, at: datetime) -> None:
         if self.is_running:

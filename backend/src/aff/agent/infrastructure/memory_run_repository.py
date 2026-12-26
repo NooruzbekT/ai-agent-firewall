@@ -9,7 +9,7 @@ MAX_RUNS = 200
 
 
 class MemoryRunRepository:
-    """Сверх `max_runs` вытесняются старейшие завершённые; идущие не вытесняются."""
+    """Идущие запуски не вытесняются, даже сверх `max_runs`."""
 
     def __init__(self, max_runs: int = MAX_RUNS) -> None:
         self._runs: OrderedDict[str, Run] = OrderedDict()

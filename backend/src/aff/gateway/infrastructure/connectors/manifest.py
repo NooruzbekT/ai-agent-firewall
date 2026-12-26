@@ -20,11 +20,12 @@ from aff.gateway.domain.services.risk_scorer import (
 )
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
+from aff.gateway.infrastructure.strict_yaml import load_yaml
 
 _CHOICES = r"[A-Za-z0-9_.-]+(?:\|[A-Za-z0-9_.-]+)*"
 # "<type>[<op><number>][?]", например "decimal>0", "str?", "enum(a|b)", "list[enum(a|b)]"
 _TYPE_RE = re.compile(
-    r"^(?P<type>str|int|bool|decimal|list\[str\]"
+    r"^(?P<type>str|email|phone|int|bool|decimal|list\[str\]"
     rf"|enum\((?P<choices>{_CHOICES})\)|list\[enum\((?P<list_choices>{_CHOICES})\)\])"
     r"(?:(?P<op>>=|<=|>|<)(?P<bound>-?\d+(?:\.\d+)?))?"
     r"(?P<optional>\?)?$"
@@ -282,7 +283,7 @@ def parse_manifest(data: object) -> ConnectorManifest:
 
 def load_manifest(path: Path) -> ConnectorManifest:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = load_yaml(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ManifestError(f"cannot read manifest {path}: {exc}") from exc
     return parse_manifest(data)

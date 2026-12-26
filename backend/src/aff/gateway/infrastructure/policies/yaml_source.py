@@ -1,16 +1,30 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
 from pathlib import Path
+from typing import Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from aff.gateway.domain.policy.model import Condition, Operator, Policy, ReadRule, Rule
+from aff.gateway.domain.policy.model import (
+    Condition,
+    Operator,
+    Policy,
+    ReadRule,
+    RollingLimit,
+    Rule,
+)
 from aff.gateway.domain.ports.policy_source import LoadedPolicy
 from aff.gateway.domain.value_objects.decision import Effect
+from aff.gateway.domain.value_objects.risk import RiskLevel
+from aff.gateway.infrastructure.strict_yaml import load_yaml
 from aff.shared.jsontypes import JsonValue
+
+_WINDOW_RE = re.compile(r"([1-9][0-9]{0,4})([mhd])")
+_WINDOW_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
 
 class PolicyLoadError(ValueError):
@@ -21,7 +35,23 @@ class ConditionModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     field: str = Field(min_length=1)
     op: Operator
-    value: object
+    value: object = None
+
+    @model_validator(mode="after")
+    def _value_fits_operator(self) -> Self:
+        if ("value" in self.model_fields_set) is (self.op is Operator.PRESENT):
+            needs = "takes no" if self.op is Operator.PRESENT else "needs a"
+            raise ValueError(f"operator {self.op} {needs} value")
+        return self
+
+
+class LimitModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window: str
+    max: int | float
+    field: str | None = Field(default=None, min_length=1)
+    per_agent: bool = True
+    group_by: list[str] = Field(default_factory=list)
 
 
 class RuleModel(BaseModel):
@@ -32,6 +62,7 @@ class RuleModel(BaseModel):
     reason: str | None = None
     agents: list[str] | None = None
     conditions: list[ConditionModel] = Field(default_factory=list)
+    limit: LimitModel | None = None
 
 
 class ReadModel(BaseModel):
@@ -45,6 +76,7 @@ class PolicyModel(BaseModel):
     default_effect: Effect = Effect.DENY
     rules: list[RuleModel] = Field(default_factory=list)
     reads: list[ReadModel] = Field(default_factory=list)
+    human_from_risk: RiskLevel | None = RiskLevel.CRITICAL
 
 
 def to_json_value(value: object) -> JsonValue:
@@ -62,9 +94,44 @@ def to_json_value(value: object) -> JsonValue:
     raise PolicyLoadError(f"unsupported value type {type(value).__name__}")
 
 
+def _window(text: str) -> dt.timedelta:
+    match = _WINDOW_RE.fullmatch(text)
+    if match is None:
+        raise PolicyLoadError(f"limit window must look like 30m, 24h or 7d, got {text!r}")
+    return dt.timedelta(**{_WINDOW_UNITS[match[2]]: int(match[1])})
+
+
+def _limit(model: LimitModel) -> RollingLimit:
+    return RollingLimit(
+        window=_window(model.window),
+        maximum=Decimal(repr(model.max)),
+        field=model.field,
+        per_agent=model.per_agent,
+        group_by=tuple(model.group_by),
+    )
+
+
+def _rule(model: RuleModel) -> Rule:
+    try:
+        limit = _limit(model.limit) if model.limit is not None else None
+    except ValueError as exc:
+        raise PolicyLoadError(f"rule {model.id}: {exc}") from exc
+    return Rule(
+        id=model.id,
+        action=model.action,
+        effect=model.effect,
+        reason=model.reason,
+        agents=tuple(model.agents) if model.agents is not None else None,
+        conditions=tuple(
+            Condition(c.field, c.op, to_json_value(c.value)) for c in model.conditions
+        ),
+        limit=limit,
+    )
+
+
 def parse_policy(text: str) -> Policy:
     try:
-        data = yaml.safe_load(text)
+        data = load_yaml(text)
     except yaml.YAMLError as exc:
         raise PolicyLoadError(f"invalid YAML: {exc}") from exc
     try:
@@ -72,24 +139,17 @@ def parse_policy(text: str) -> Policy:
     except ValidationError as exc:
         raise PolicyLoadError(f"invalid policy: {exc}") from exc
     try:
-        rules = tuple(
-            Rule(
-                id=rule.id,
-                action=rule.action,
-                effect=rule.effect,
-                reason=rule.reason,
-                agents=tuple(rule.agents) if rule.agents is not None else None,
-                conditions=tuple(
-                    Condition(c.field, c.op, to_json_value(c.value)) for c in rule.conditions
-                ),
-            )
-            for rule in model.rules
-        )
+        rules = tuple(_rule(rule) for rule in model.rules)
         reads = tuple(
             ReadRule(r.resource, tuple(r.agents) if r.agents is not None else None)
             for r in model.reads
         )
-        return Policy(rules=rules, default_effect=model.default_effect, reads=reads)
+        return Policy(
+            rules=rules,
+            default_effect=model.default_effect,
+            reads=reads,
+            human_from_risk=model.human_from_risk,
+        )
     except ValueError as exc:
         raise PolicyLoadError(str(exc)) from exc
 

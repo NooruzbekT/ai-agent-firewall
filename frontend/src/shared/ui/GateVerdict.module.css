@@ -1,0 +1,31 @@
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.large {
+  gap: var(--sp-4);
+  font-size: var(--fs-xl);
+  line-height: 1.3;
+}
+
+.allow {
+  color: var(--allow-ink);
+}
+.wait {
+  color: var(--approval-ink);
+}
+.deny {
+  color: var(--deny-ink);
+}
+.back {
+  color: var(--rollback-ink);
+}
+.unknown {
+  color: var(--unknown-ink);
+}
+.none {
+  color: var(--muted);
+}

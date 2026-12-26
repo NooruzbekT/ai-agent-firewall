@@ -1,0 +1,19 @@
+.check {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.broken {
+  color: var(--deny-ink);
+}
+
+.list {
+  display: grid;
+  gap: var(--sp-1);
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  list-style: none;
+}

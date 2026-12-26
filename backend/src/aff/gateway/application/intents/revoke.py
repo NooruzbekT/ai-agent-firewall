@@ -3,17 +3,16 @@ from __future__ import annotations
 from aff.gateway.application.audit import AuditWriter
 from aff.gateway.application.dto import IntentResult
 from aff.gateway.application.notify import notify_safely
-from aff.gateway.application.operations.reconcile import STOPPED_KEY
 from aff.gateway.domain.entities.audit_event import AuditEventType
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.errors import IntentNotFoundError, InvalidStateError
 from aff.gateway.domain.ports.notifier import ApprovalNotifier
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
-from aff.gateway.domain.value_objects.enums import IntentStatus, TokenStatus
+from aff.gateway.domain.value_objects.enums import ClosedReason, IntentStatus, TokenStatus
 from aff.shared.jsontypes import JsonObject
 
-REVOKED_BY_ADMIN = "revoked_by_admin"
+REVOKED_BY_ADMIN = ClosedReason.REVOKED_BY_ADMIN
 
 
 class RevokeIntent:
@@ -63,7 +62,7 @@ class RevokeIntent:
             raise _not_revocable(intent)
         token.revoke(REVOKED_BY_ADMIN)
         await uow.tokens.save(token)
-        intent.invalidate(self._clock.now())
+        intent.invalidate(self._clock.now(), REVOKED_BY_ADMIN)
         await uow.intents.save(intent)
         data: JsonObject = {"reason": REVOKED_BY_ADMIN, "by": by, "jti": token.jti}
         await self._write(uow, AuditEventType.TOKEN_REVOKED, intent, by, data, request_id)
@@ -74,9 +73,9 @@ class RevokeIntent:
         operation = await uow.operations.get_by_intent(intent.id)
         if operation is None:
             raise _not_revocable(intent)
-        key = STOPPED_KEY + operation.id
-        if await uow.kv.get(key) is None:
-            await uow.kv.set(key, self._clock.now().isoformat())
+        if not operation.stop_reconcile(self._clock.now()):
+            return
+        await uow.operations.save(operation)
         data: JsonObject = {"reason": "reconcile_stopped", "by": by}
         await self._write(
             uow, AuditEventType.OPERATION_UNKNOWN, intent, by, data, request_id, operation.id

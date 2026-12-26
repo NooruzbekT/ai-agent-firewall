@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
+import structlog
 from pydantic import SecretStr, ValidationError
 
-from aff.gateway.bootstrap.settings import GatewaySettings, parse_chat_ids
+from aff.gateway.bootstrap.settings import (
+    GatewaySettings,
+    parse_chat_ids,
+    parse_public_url,
+    parse_utc_offset,
+)
 from aff.gateway.infrastructure.background.scheduler import PeriodicJob, Scheduler
 
 AUDIT = "a" * 32
@@ -47,6 +54,24 @@ class TestScheduler:
         await asyncio.sleep(0.01)
         await scheduler.aclose()
         assert runs == 1
+
+    async def test_every_run_has_its_own_log_context(self) -> None:
+        seen: list[dict[str, object]] = []
+        done = asyncio.Event()
+
+        async def job() -> None:
+            seen.append(structlog.contextvars.get_contextvars())
+            if len(seen) == 2:
+                done.set()
+
+        scheduler = Scheduler([PeriodicJob("sweep", 0.001, job)])
+        scheduler.start()
+        await asyncio.wait_for(done.wait(), 2)
+        await scheduler.aclose()
+
+        assert [c["job"] for c in seen[:2]] == ["sweep", "sweep"]
+        assert len({c["request_id"] for c in seen[:2]}) == 2
+        assert structlog.contextvars.get_contextvars() == {}
 
     def test_interval_must_be_positive(self) -> None:
         async def job() -> None:
@@ -101,6 +126,45 @@ class TestTelegramSettings:
                 agent_api_keys=SecretStr("k"),
                 admin_api_key=SecretStr("a"),
                 telegram_admin_chat_ids=raw,
+            )
+
+    @pytest.mark.parametrize(
+        ("raw", "hours"), [("+06:00", 6), ("-03:30", -3.5), (" +00:00 ", 0), ("", None)]
+    )
+    def test_utc_offset(self, raw: str, hours: float | None) -> None:
+        zone = parse_utc_offset(raw)
+        assert (zone and zone.utcoffset(None)) == (
+            None if hours is None else timedelta(hours=hours)
+        )
+
+    @pytest.mark.parametrize("raw", ["6", "+6:00", "+06:75", "+15:00", "Asia/Bishkek"])
+    def test_bad_utc_offset(self, raw: str) -> None:
+        with pytest.raises(ValueError, match=r"\+06:00"):
+            parse_utc_offset(raw)
+
+    def test_dashboard_url(self) -> None:
+        assert parse_public_url(" https://fw.example.com/ ") == "https://fw.example.com"
+        assert parse_public_url("") is None
+
+    @pytest.mark.parametrize(
+        "raw", ["http://localhost:8080", "http://127.0.0.1:8080", "ftp://fw.example.com", "fw"]
+    )
+    def test_dashboard_url_the_phone_cannot_open(self, raw: str) -> None:
+        with pytest.raises(ValueError, match="localhost"):
+            parse_public_url(raw)
+
+    @pytest.mark.parametrize(
+        "bad", [{"telegram_utc_offset": "6"}, {"dashboard_public_url": "http://localhost:8080"}]
+    )
+    def test_bad_values_stop_the_start(self, bad: dict[str, str]) -> None:
+        with pytest.raises(ValidationError):
+            GatewaySettings(
+                demo_mode=True,
+                token_secret=SecretStr("t"),
+                audit_secret=SecretStr(AUDIT),
+                agent_api_keys=SecretStr("k"),
+                admin_api_key=SecretStr("a"),
+                **bad,  # type: ignore[arg-type]
             )
 
 

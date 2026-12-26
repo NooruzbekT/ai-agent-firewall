@@ -193,8 +193,9 @@ async def test_set_limit_returns_previous(bank_client: httpx2.AsyncClient) -> No
     dry = await bank_client.put(
         "/accounts/ACC-1001/limit", params={"dry_run": "true"}, json={"limit": "7000"}
     )
-    assert dry.json()["before"] == {"ACC-1001": {"daily_limit": "5000.00"}}
-    assert dry.json()["after"] == {"ACC-1001": {"daily_limit": "7000.00"}}
+    account = {"name": "Operations"}
+    assert dry.json()["before"] == {"ACC-1001": {**account, "daily_limit": "5000.00"}}
+    assert dry.json()["after"] == {"ACC-1001": {**account, "daily_limit": "7000.00"}}
     assert (await bank_client.get("/accounts/ACC-1001")).json()["daily_limit"] == "5000.00"
 
     response = await bank_client.put("/accounts/ACC-1001/limit", json={"limit": "7000"})
@@ -211,6 +212,7 @@ async def test_negative_limit_rejected(bank_client: httpx2.AsyncClient) -> None:
 async def test_close_account(bank_client: httpx2.AsyncClient) -> None:
     dry = await bank_client.post("/accounts/ACC-1003/close", params={"dry_run": "true"})
     assert dry.json()["would_succeed"] is True
+    assert dry.json()["before"]["ACC-1003"]["name"] == "Vendor Sandbox"
     assert (await bank_client.get("/accounts/ACC-1003")).json()["status"] == "open"
 
     closed = await bank_client.post("/accounts/ACC-1003/close")

@@ -58,7 +58,7 @@ def to_wire(value: JsonValue) -> object:
 
 
 class ConnectorHttpClient:
-    """Клиент httpx2 с жёстким дедлайном, который действует и на in-process ASGI-транспорты."""
+    """Дедлайн — на весь запрос и действует и на in-process ASGI-транспорт."""
 
     def __init__(
         self,

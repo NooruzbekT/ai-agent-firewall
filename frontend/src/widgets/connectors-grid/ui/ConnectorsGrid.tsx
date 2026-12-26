@@ -1,147 +1,146 @@
 import { useQuery } from "@tanstack/react-query";
-import { Biohazard } from "lucide-react";
 import {
   connectorQueries,
   reversibilityLabel,
   simulationLabel,
   type Connector,
 } from "@/entities/connector";
+import { useSystemStates } from "@/entities/summary";
 import { ChaosSelect } from "@/features/toggle-chaos";
 import { cn } from "@/shared/lib";
-import { Badge, EmptyState, ErrorState, Panel, Skeleton, StatusDot, Table } from "@/shared/ui";
+import {
+  EmptyState,
+  ErrorState,
+  Mono,
+  Panel,
+  Skeleton,
+  StatusDot,
+  Table,
+  TapeMark,
+} from "@/shared/ui";
 import styles from "./ConnectorsGrid.module.css";
 
+const NAMES = new Map([
+  ["bank", "Банк"],
+  ["crm", "CRM"],
+]);
+
+function Fields({ names, untrusted }: { names: readonly string[]; untrusted: readonly string[] }) {
+  return (
+    <ul className={styles.fields}>
+      {names.map((name) => (
+        <li key={name}>
+          {untrusted.includes(name) && <TapeMark />}
+          <Mono>{name}</Mono>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Resources({ connector }: { connector: Connector }) {
+  return (
+    <Table aria-label={`Что агент читает: ${connector.name}`}>
+      <thead>
+        <tr>
+          <th>Что агент может прочитать</th>
+          <th>Какие поля видит</th>
+        </tr>
+      </thead>
+      <tbody>
+        {connector.resources.map((resource) => (
+          <tr key={resource.name}>
+            <td>
+              {resource.description}
+              <div className={styles.muted}>
+                <Mono>
+                  {connector.name}.{resource.name}
+                </Mono>
+              </div>
+            </td>
+            <td>
+              <Fields names={resource.agent_fields} untrusted={resource.untrusted_fields} />
+              {resource.untrusted_fields.length > 0 && (
+                <p className={styles.legend}>
+                  <TapeMark />
+                  Поле может заполнить посторонний. Прочитав его, агент дальше действует только с
+                  согласия человека.
+                </p>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}
+
+function Actions({ connector }: { connector: Connector }) {
+  return (
+    <Table aria-label={`Что агент делает: ${connector.name}`}>
+      <thead>
+        <tr>
+          <th>Что агент может попросить</th>
+          <th>Как шлюз считает последствия</th>
+          <th>Откат</th>
+        </tr>
+      </thead>
+      <tbody>
+        {connector.actions.map((action) => (
+          <tr key={action.name}>
+            <td>
+              {action.description}
+              <div className={styles.muted}>
+                <Mono>{action.name}</Mono>
+              </div>
+            </td>
+            <td>{simulationLabel(action.simulation, connector.name)}</td>
+            <td className={cn(action.reversibility === "irreversible" && styles.irreversible)}>
+              {reversibilityLabel(action.reversibility)}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}
+
 function ConnectorPanel({ connector }: { connector: Connector }) {
+  const { text, failed } = useSystemStates()(connector.name);
   return (
     <Panel
       flush
-      title={
-        <span className={styles.title}>
-          <StatusDot tone={connector.healthy ? "allow" : "deny"} pulse={!connector.healthy} />
-          {connector.name}
+      title={NAMES.get(connector.name) ?? connector.name}
+      hint={
+        <span className={styles.health}>
+          {failed && <StatusDot tone="deny" />}
+          {text}
         </span>
       }
-      hint={connector.healthy ? "доступен" : "не отвечает"}
+      actions={connector.demo_controls && <ChaosSelect connector={connector} />}
     >
-      <div className={styles.body}>
-        <div className={styles.controls}>
-          {connector.demo_controls ? (
-            <>
-              <ChaosSelect connector={connector} />
-              <p className={styles.note}>
-                Сбой включается в моке целевой системы: шлюз видит его как настоящий.
-              </p>
-            </>
-          ) : (
-            <p className={styles.note}>Демо-управление для этого коннектора выключено.</p>
-          )}
-        </div>
-        <div className={styles.tables}>
-          <div>
-            <h3 className={styles.subhead}>Ресурсы для чтения</h3>
-            <Table>
-              <thead>
-                <tr>
-                  <th>Ресурс</th>
-                  <th>Видит агент</th>
-                  <th>Недоверенные поля</th>
-                </tr>
-              </thead>
-              <tbody>
-                {connector.resources.map((r) => (
-                  <tr key={r.name}>
-                    <td>
-                      <div>{r.description}</div>
-                      <div className={styles.mono}>
-                        {connector.name}.{r.name}
-                      </div>
-                    </td>
-                    <td>
-                      <span className={styles.fields}>
-                        {r.agent_fields.map((f) => (
-                          <span
-                            key={f}
-                            className={cn(
-                              styles.field,
-                              r.untrusted_fields.includes(f) && styles.untrusted,
-                            )}
-                          >
-                            {f}
-                          </span>
-                        ))}
-                      </span>
-                    </td>
-                    <td>
-                      {r.untrusted_fields.length ? (
-                        <span className={styles.fields}>
-                          {r.untrusted_fields.map((f) => (
-                            <span key={f} className={cn(styles.field, styles.untrusted)}>
-                              <Biohazard size={11} aria-hidden />
-                              {f}
-                            </span>
-                          ))}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </div>
-          <div>
-            <h3 className={styles.subhead}>Действия</h3>
-            <Table>
-              <thead>
-                <tr>
-                  <th>Действие</th>
-                  <th>Симуляция</th>
-                  <th>Обратимость</th>
-                </tr>
-              </thead>
-              <tbody>
-                {connector.actions.map((a) => (
-                  <tr key={a.name}>
-                    <td>
-                      <div>{a.description}</div>
-                      <div className={styles.mono}>{a.name}</div>
-                    </td>
-                    <td>{simulationLabel(a.simulation)}</td>
-                    <td>
-                      <Badge tone={a.reversibility === "compensatable" ? "rollback" : "deny"}>
-                        {reversibilityLabel(a.reversibility)}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </div>
-        </div>
-      </div>
+      {connector.resources.length > 0 && <Resources connector={connector} />}
+      <Actions connector={connector} />
     </Panel>
   );
 }
 
 export function ConnectorsGrid() {
   const query = useQuery(connectorQueries.list());
-  if (query.isPending)
+  if (!query.data?.length)
     return (
-      <Panel>
-        <Skeleton lines={6} />
-      </Panel>
-    );
-  if (query.isError)
-    return (
-      <Panel>
-        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
-      </Panel>
-    );
-  if (query.data.length === 0)
-    return (
-      <Panel>
-        <EmptyState title="Коннекторы не настроены" />
+      <Panel flush>
+        {query.isPending ? (
+          <Skeleton lines={6} />
+        ) : query.data ? (
+          <EmptyState title="Коннекторы не настроены" />
+        ) : (
+          <ErrorState
+            title="Коннекторы не загрузились"
+            error={query.error}
+            onRetry={() => void query.refetch()}
+          />
+        )}
       </Panel>
     );
   return (

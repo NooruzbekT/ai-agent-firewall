@@ -40,7 +40,7 @@ def record_payload(seq: int, event: AuditEvent, prev_hash: str) -> dict[str, obj
 class AuditChain:
     """HMAC-цепочка: без ключа нельзя ни подделать запись, ни пересчитать хеши после правки.
 
-    Обрезку хвоста ключ не ловит — для неё внешний якорь (`anchor`, `check_anchor`).
+    Обрезку хвоста ключ не ловит — для неё внешний якорь (`anchor`, `anchor_holds`).
     """
 
     def __init__(self, key: str | bytes) -> None:
@@ -70,17 +70,20 @@ class AuditChain:
         checked = after.checked if after else 0
         for record in records:
             checked += 1
-            try:
-                expected_hash = self.hash(record.seq, record.event, record.prev_hash)
-            except (ValueError, TypeError):
-                return ChainVerification(valid=False, checked=checked, broken_at=record.seq)
-            link_ok = constant_time_equals(record.prev_hash, expected_prev)
-            hash_ok = constant_time_equals(record.hash, expected_hash)
-            if not (link_ok and hash_ok):
+            if not self._intact(record, expected_prev):
                 return ChainVerification(valid=False, checked=checked, broken_at=record.seq)
             expected_prev = record.hash
             head = ChainHead(record.seq, record.hash, checked)
         return ChainVerification(valid=True, checked=checked, head=head)
+
+    def _intact(self, record: AuditRecord, expected_prev: str) -> bool:
+        try:
+            expected_hash = self.hash(record.seq, record.event, record.prev_hash)
+            link_ok = constant_time_equals(record.prev_hash, expected_prev)
+            return link_ok and constant_time_equals(record.hash, expected_hash)
+        except Exception:
+            # Значение, от которого хеш не считается, шлюз записать не мог.
+            return False
 
     def anchor(self, seq: int, record_hash: str, at: datetime) -> AuditAnchor:
         return AuditAnchor(seq, record_hash, at, self._anchor_mac(seq, record_hash, at))

@@ -1,11 +1,10 @@
-import { ApiError, errorTitle } from "@/shared/api";
+import { errorReason, errorTitle } from "@/shared/api";
 
 export interface ToastItem {
   id: number;
   tone: "deny" | "allow" | "neutral";
   title: string;
   detail?: string;
-  code?: string;
 }
 
 type Listener = () => void;
@@ -37,8 +36,8 @@ export function dismiss(id: number) {
 }
 
 function show(toast: Omit<ToastItem, "id">) {
-  // Опрос раз в 2 с повторяет ту же ошибку: продлеваем видимый тост вместо нового.
-  const same = items.find((i) => i.title === toast.title && i.code === toast.code);
+  // Повтор того же сообщения продлевает видимый тост.
+  const same = items.find((i) => i.title === toast.title && i.detail === toast.detail);
   if (same) {
     schedule(same);
     return;
@@ -56,14 +55,13 @@ export const toast = {
   info(title: string, detail?: string) {
     show({ tone: "neutral", title, detail });
   },
+  failure(title: string, detail?: string) {
+    show({ tone: "deny", title, detail });
+  },
   error(error: unknown, context?: string) {
     const title = context ?? errorTitle(error);
-    if (error instanceof ApiError) {
-      const detail = context ? `${errorTitle(error)}: ${error.message}` : error.message;
-      show({ tone: "deny", title, detail, code: error.code });
-    } else {
-      show({ tone: "deny", title, detail: error instanceof Error ? error.message : undefined });
-    }
+    const detail = errorReason(error);
+    show({ tone: "deny", title, ...(detail !== title && { detail }) });
   },
 };
 

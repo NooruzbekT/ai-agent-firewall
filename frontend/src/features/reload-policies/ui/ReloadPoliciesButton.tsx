@@ -6,11 +6,11 @@ export function ReloadPoliciesButton() {
   const reload = useReloadPolicies();
   return (
     <Button
-      icon={<RefreshCw size={14} />}
+      icon={<RefreshCw size={14} aria-hidden />}
       loading={reload.isPending}
       onClick={() => reload.mutate()}
     >
-      Перечитать с диска
+      Перечитать файл
     </Button>
   );
 }

@@ -24,7 +24,8 @@ class ConnectorPort(Protocol):
     async def read_state(self, spec: ActionSpec, params: JsonObject) -> JsonObject: ...
 
     async def simulate(self, spec: ActionSpec, params: JsonObject) -> SimulationResult:
-        """Не должен писать в целевую систему."""
+        """Не должен писать в целевую систему. При неизменном состоянии цели результат одинаков
+        (метки времени могут отличаться): иначе одобрение каждый раз видит новый предпросмотр."""
         ...
 
     async def execute(

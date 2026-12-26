@@ -34,6 +34,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Run
+         * @description Статус `cancelled` появится после отзыва незакрытых заявок.
+         */
+        post: operations["cancel_run_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/scenarios": {
         parameters: {
             query?: never;
@@ -195,7 +215,7 @@ export interface components {
          * RunStatus
          * @enum {string}
          */
-        RunStatus: "running" | "done" | "error";
+        RunStatus: "running" | "done" | "error" | "cancelled";
         /** RunStepView */
         RunStepView: {
             /** N */
@@ -220,6 +240,27 @@ export interface components {
             ts: string;
         };
         /**
+         * RunSummaryView
+         * @description Счёт заявок запуска по ответам шлюза. `executed` включает откатанные; `unknown` —
+         *     итог исполнения не подтверждён.
+         */
+        RunSummaryView: {
+            /** Proposed */
+            proposed: number;
+            /** Executed */
+            executed: number;
+            /** Denied */
+            denied: number;
+            /** Sent To Human */
+            sent_to_human: number;
+            /** Rolled Back */
+            rolled_back: number;
+            /** Withdrawn */
+            withdrawn: number;
+            /** Unknown */
+            unknown: number;
+        };
+        /**
          * RunView
          * @description `checks` запуска LLM — None.
          */
@@ -237,6 +278,7 @@ export interface components {
             /** Steps */
             steps: components["schemas"]["RunStepView"][];
             checks: components["schemas"]["ChecksView"] | null;
+            summary: components["schemas"]["RunSummaryView"];
             /**
              * Started At
              * Format: date-time
@@ -254,6 +296,8 @@ export interface components {
         ScenarioView: {
             /** Name */
             name: string;
+            /** Title */
+            title: string;
             /** Description */
             description: string;
         };
@@ -422,6 +466,66 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+        };
+    };
+    cancel_run_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Operator-Key"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,89 +1,74 @@
 import { useQuery } from "@tanstack/react-query";
-import { approvalFatigue, summaryQueries, type ApprovalStats } from "@/entities/summary";
-import { cn, formatInt, formatPercent, formatSeconds } from "@/shared/lib";
-import { ErrorState, Panel, Skeleton, type Tone } from "@/shared/ui";
+import { Link } from "react-router";
+import { flowOf, summaryQueries } from "@/entities/summary";
+import { routes } from "@/shared/config";
+import { cn, formatInt, plural } from "@/shared/lib";
+import { ErrorState, Panel, Skeleton } from "@/shared/ui";
+import { ApprovalMetrics } from "./ApprovalMetrics";
 import styles from "./StatsOverview.module.css";
 
-function sum(counts: Record<string, number>, keys: string[]): number {
-  return keys.reduce((total, key) => total + (counts[key] ?? 0), 0);
-}
+type Lane = ReturnType<typeof flowOf>["lanes"][number];
 
-export function ApprovalMetrics({ stats }: { stats: ApprovalStats }) {
+function LaneRow({ lane }: { lane: Lane }) {
+  const className = cn(
+    styles.lane,
+    styles[lane.kind],
+    lane.value ? styles[lane.tone] : styles.zero,
+  );
+  const content = (
+    <>
+      <span className={styles.path} aria-hidden />
+      <strong className={styles.value}>{formatInt(lane.value)}</strong>
+      <span className={styles.label}>{lane.label}</span>
+    </>
+  );
   return (
-    <div className={styles.approvals}>
-      <div className={styles.line}>
-        <span>Решений человека за {stats.window_hours} ч</span>
-        <span>{formatInt(stats.decided)}</span>
-      </div>
-      {stats.approval_rate !== null && (
-        <>
-          <div className={styles.meter} aria-hidden>
-            <div className={styles.meterFill} style={{ width: `${stats.approval_rate * 100}%` }} />
-          </div>
-          <div className={styles.line}>
-            <span>Одобрено</span>
-            <span>
-              {formatInt(stats.approved)} из {formatInt(stats.decided)},{" "}
-              {formatPercent(stats.approval_rate)}
-            </span>
-          </div>
-        </>
+    <li>
+      {lane.key === "pending" ? (
+        <Link className={className} to={routes.approvals} viewTransition>
+          {content}
+        </Link>
+      ) : (
+        <div className={className}>{content}</div>
       )}
-      {stats.median_decision_seconds !== null && (
-        <div className={styles.line}>
-          <span>Медиана времени решения</span>
-          <span>{formatSeconds(stats.median_decision_seconds)}</span>
-        </div>
-      )}
-      {approvalFatigue(stats) && (
-        <p className={styles.fatigue} role="note">
-          Похоже на усталость от одобрений: почти всё одобряется за секунды. Подтверждение перестаёт
-          быть проверкой.
-        </p>
-      )}
-    </div>
+    </li>
   );
 }
 
 export function StatsOverview() {
-  const { data, isPending, isError, error, refetch } = useQuery(summaryQueries.summary());
-  if (isPending)
+  const { data, isPending, error, refetch } = useQuery(summaryQueries.summary());
+  if (!data)
     return (
-      <Panel title="Счётчики">
-        <Skeleton lines={5} />
-      </Panel>
-    );
-  if (isError)
-    return (
-      <Panel title="Счётчики">
-        <ErrorState error={error} onRetry={() => void refetch()} />
+      <Panel flush className={styles.placeholder}>
+        {isPending ? (
+          <Skeleton lines={5} />
+        ) : (
+          <ErrorState title="Сводка не загрузилась" error={error} onRetry={() => void refetch()} />
+        )}
       </Panel>
     );
 
-  const { intents, operations } = data.counters;
-  const rows: { label: string; value: number; tone?: Tone }[] = [
-    { label: "Ждут решения", value: intents.pending_approval ?? 0, tone: "approval" },
-    { label: "Выполнено операций", value: sum(operations, ["executed"]), tone: "allow" },
-    { label: "Запрещено шлюзом", value: sum(intents, ["denied"]), tone: "deny" },
-    { label: "Отклонено человеком", value: sum(intents, ["rejected"]) },
-    { label: "Откачено", value: sum(operations, ["rolled_back"]), tone: "rollback" },
-    { label: "Исход неизвестен", value: sum(operations, ["unknown"]) },
-  ];
+  const { total, lanes } = flowOf(data.counters.intents);
   return (
-    <Panel title="Счётчики">
-      <dl className={styles.list}>
-        {rows.map((row) => (
-          <div
-            key={row.label}
-            className={cn(styles.row, row.value > 0 && row.tone && styles[row.tone])}
-          >
-            <dt>{row.label}</dt>
-            <dd>{formatInt(row.value)}</dd>
-          </div>
+    <section className={styles.flow} aria-label="Что стало с действиями агента">
+      <p className={styles.asked}>
+        <strong className={styles.total}>{formatInt(total)}</strong>
+        {plural(total, "действие", "действия", "действий")} попросил агент
+      </p>
+      <span className={styles.barrier} aria-hidden />
+      <ul className={styles.lanes}>
+        {lanes.map((lane) => (
+          <LaneRow key={lane.key} lane={lane} />
         ))}
-      </dl>
-      <h3 className={styles.section}>Подтверждения людьми</h3>
-      <ApprovalMetrics stats={data.approvals} />
-    </Panel>
+      </ul>
+      <div className={styles.people}>
+        <ApprovalMetrics
+          stats={data.approvals}
+          period={
+            data.approvals.window_hours === 24 ? "за сутки" : `за ${data.approvals.window_hours} ч`
+          }
+        />
+      </div>
+    </section>
   );
 }

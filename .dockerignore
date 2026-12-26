@@ -13,3 +13,4 @@ frontend/.vite
 **/__pycache__
 **/*.pyc
 **/.env*
+!.env.example

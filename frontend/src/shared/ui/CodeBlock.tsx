@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { escapeHidden } from "@/shared/lib";
 import styles from "./CodeBlock.module.css";
 import { CopyButton } from "./CopyButton";
 
@@ -20,7 +21,7 @@ export function CodeBlock({ code, copy = true, maxHeight, label }: Props) {
         aria-label={label}
         tabIndex={0}
       >
-        {code}
+        {escapeHidden(code)}
       </pre>
       {copy && (
         <span className={styles.copy}>
@@ -82,7 +83,7 @@ export function JsonView({
   maxHeight?: number;
   copy?: boolean;
 }) {
-  const json = JSON.stringify(value, null, 2) ?? "null";
+  const json = escapeHidden(JSON.stringify(value, null, 2) ?? "null");
   return (
     <div style={{ position: "relative" }}>
       <pre

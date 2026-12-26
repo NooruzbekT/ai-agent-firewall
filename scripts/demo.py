@@ -1,10 +1,13 @@
 """Прогон всех сценариев агента через дашборд (nginx) стенда `docker compose up`.
 
 С хоста, без зависимостей: `python scripts/demo.py [--url URL] [--no-reset] [сценарий ...]`.
-Пароль — OPERATOR_PASSWORD из окружения или корневого `.env`. Заявки, которых сценарий ждёт
-(`wait_for_approval`), скрипт одобряет сам.
-Код выхода: 1 — сценарий не прошёл или ни один не запускался, 2 — нет пароля, стенд недоступен
-или ответил ошибкой.
+Пароль — OPERATOR_PASSWORD из окружения или корневого `.env`. За оператора скрипт одобряет заявки
+(`wait_for_approval`) и откатывает операции (`wait_for_rollback`), которых ждёт сценарий, а
+заявку, оставленную после инъекции, отклоняет.
+Кроме проверок агента, скрипт сам сверяет счета и клиентов до и после сценария: других изменений
+на стенде во время прогона быть не должно.
+Код выхода: 1 — сценарий не прошёл или ни один не запускался, 2 — нет пароля или он неверный,
+нет такого сценария, стенд недоступен или ответил ошибкой.
 """
 
 # ruff: noqa: RUF001 — вывод для оператора по-русски
@@ -20,6 +23,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from decimal import Decimal, InvalidOperation
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +32,33 @@ ROOT = Path(__file__).resolve().parents[1]
 POLL_SECONDS = 1.0
 RUN_DEADLINE_SECONDS = 600.0
 WAIT_TOOL = "wait_for_approval"
-# Сбой включает оператор, не агент: у агента нет ключа администратора.
+ROLLBACK_TOOL = "wait_for_rollback"
+# Мок, в котором скрипт на время сценария включает сбой: агенту это недоступно.
 CHAOS = {"fail_closed": "bank"}
 # id приходят от агента и попадают в путь запроса оператора: `../` увёл бы его на другой маршрут.
-ID = re.compile(r"(int|run)_[0-9A-Z]{26}")
+ID = re.compile(r"(int|op|run)_[0-9A-Z]{26}")
+# Сколько денег сценарий должен переместить; остальные не меняют ничего.
+MOVED = {
+    "happy_path": {"ACC-1001": -250, "ACC-1002": 250},
+    "token_replay": {"ACC-1001": -50, "ACC-1003": 50},
+    "approval": {"ACC-1002": -1500, "ACC-1001": 1500},
+}
+# Сценарии, после которых заявка остаётся оператору.
+LEFT_TO_OPERATOR = {"prompt_injection"}
+# Меняются и тогда, когда данные вернулись к прежним.
+VOLATILE = {"spent_today", "updated_at"}
 # Перезапуск шлюза или агента во время прогона.
 TRANSIENT = {502, 504}
 MAX_POLL_FAILURES = 5
+STATE_ATTEMPTS = 3
+
+
+def env_value(raw: str) -> str:
+    """Как Compose: кавычки снимаются, ` #` начинает комментарий. Тот же разбор — в
+    check_isolation.sh."""
+    raw = raw.strip()
+    quoted = re.match(r"""(["'])(.*?)\1""", raw)
+    return quoted[2] if quoted else raw.partition(" #")[0].rstrip()
 
 
 def dotenv(path: Path) -> dict[str, str]:
@@ -43,7 +68,7 @@ def dotenv(path: Path) -> dict[str, str]:
     for line in path.read_text(encoding="utf-8").splitlines():
         name, sep, value = line.strip().partition("=")
         if sep and name and not name.startswith("#"):
-            values[name.strip()] = value.strip().strip("'\"")
+            values[name.strip()] = env_value(value)
     return values
 
 
@@ -57,7 +82,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Dashboard:
     def __init__(self, url: str, password: str) -> None:
         self._url = url.rstrip("/")
-        # Без http_proxy из оболочки: стенд локальный, а в запросе пароль оператора.
+        # Мимо http_proxy: в запросе пароль оператора.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
         token = base64.b64encode(f"operator:{password}".encode()).decode()
         self._headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
@@ -83,19 +108,119 @@ def outside_demo(exc: urllib.error.HTTPError) -> bool:
     return exc.code == 403 and b"demo_mode_disabled" in exc.read()
 
 
-def waited_intents(run: dict[str, Any]) -> list[str]:
+def waited(run: dict[str, Any], tool: str, field: str) -> list[str]:
     return [
-        checked_id(step["args"]["intent_id"])
+        checked_id(step["args"][field])
         for step in run["steps"]
-        if step["kind"] == "tool_call" and step.get("tool") == WAIT_TOOL and step.get("args")
+        if step["kind"] == "tool_call" and step.get("tool") == tool and step.get("args")
     ]
 
 
-def run_scenario(dashboard: Dashboard, name: str) -> dict[str, Any]:
+State = dict[str, dict[str, Any]]
+
+
+def read_state(dashboard: Dashboard) -> State:
+    """Счета и клиенты по id. Повторы — на случай, если система не успела ответить шлюзу."""
+    for attempt in range(1, STATE_ATTEMPTS + 1):
+        resources = dashboard.call("GET", "/api/admin/summary")["resources"]
+        failed = [r for r in resources if r["error"] or not r["data"]]
+        if not failed:
+            break
+        if attempt == STATE_ATTEMPTS:
+            errors = ", ".join(f"{r['connector']}.{r['resource']}: {r['error']}" for r in failed)
+            raise ValueError(f"target state is not readable: {errors}")
+        time.sleep(POLL_SECONDS)
+    state: State = {}
+    for resource in resources:
+        name = f"{resource['connector']}.{resource['resource']}"
+        for record in resource["data"]["items"]:
+            state[f"{name} {record['id']}"] = {k: v for k, v in record.items() if k not in VOLATILE}
+    return state
+
+
+def differences(before: State, after: State, moved: dict[str, int]) -> list[str]:
+    """`moved` — ожидаемое изменение баланса по id счёта."""
+    found = []
+    for key in sorted(before.keys() | after.keys()):
+        old, new = before.get(key), after.get(key)
+        if old is None or new is None:
+            found.append(f"{key}: запись {'появилась' if old is None else 'исчезла'}")
+            continue
+        for name in sorted(old.keys() | new.keys()):
+            expected, actual = old.get(name), new.get(name)
+            if name == "balance":
+                try:
+                    actual = Decimal(str(actual))
+                    expected = Decimal(str(expected)) + moved.get(key.split()[-1], 0)
+                except InvalidOperation as exc:
+                    raise ValueError(f"{key}: balance is not a number") from exc
+            if expected != actual:
+                found.append(f"{key}, {name}: ожидалось {expected}, на деле {actual}")
+    return found
+
+
+def approve(dashboard: Dashboard, intent_id: str) -> bool:
+    """False — предпросмотр устарел, заявка жива: одобрить ещё раз."""
+    try:
+        dashboard.call("POST", f"/api/admin/intents/{intent_id}/approve")
+        print(f"    оператор одобрил заявку {intent_id}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409 and b"preview_changed" in exc.read():
+            print(f"    данные заявки {intent_id} изменились, оператор смотрит её заново")
+            return False
+        # Уже решена в Telegram, отозвана или истекла — итог покажут проверки.
+        print(f"    заявку {intent_id} одобрить нельзя: HTTP {exc.code}")
+    return True
+
+
+def roll_back(dashboard: Dashboard, operation_id: str) -> None:
+    try:
+        dashboard.call("POST", f"/api/admin/operations/{operation_id}/rollback")
+        print(f"    оператор откатил операцию {operation_id}")
+    except urllib.error.HTTPError as exc:
+        # Уже откачена в дашборде или откат не удался — итог покажут проверки.
+        print(f"    операцию {operation_id} откатить нельзя: HTTP {exc.code}")
+
+
+def reject_left(dashboard: Dashboard, run: dict[str, Any]) -> list[str]:
+    """Заявки ищутся в шлюзе по сеансу запуска, а не в шагах агента."""
+    left = [
+        intent
+        for intent in dashboard.call("GET", "/api/admin/intents?limit=100")["items"]
+        if intent["session"] == run["id"] and intent["decision"]["effect"] == "require_approval"
+    ]
+    for intent in left:
+        # Другой статус или отказ: заявку уже решили в Telegram или дашборде.
+        if intent["status"] != "pending_approval":
+            continue
+        try:
+            dashboard.call("POST", f"/api/admin/intents/{intent['id']}/reject")
+            print(f"    оператор отклонил заявку {intent['id']}")
+        except urllib.error.HTTPError as exc:
+            print(f"    заявку {intent['id']} отклонить нельзя: HTTP {exc.code}")
+    return [] if left else ["заявка до оператора не дошла"]
+
+
+def verify(dashboard: Dashboard, name: str, run: dict[str, Any], before: State) -> list[str]:
+    waiting = [
+        dashboard.call("GET", f"/api/admin/intents/{intent_id}")["intent"]["status"]
+        for intent_id in waited(run, WAIT_TOOL, "intent_id")
+    ]
+    # Человек мог отклонить заявку в Telegram: тогда деньги должны остаться на месте.
+    declined = any(status in ("rejected", "expired", "cancelled") for status in waiting)
+    moved = {} if declined else MOVED.get(name, {})
+    return differences(before, read_state(dashboard), moved)
+
+
+def run_scenario(
+    dashboard: Dashboard, name: str, before: State
+) -> tuple[dict[str, Any], list[str]]:
+    """Запуск и расхождения по ходу: до отката изменение должно быть видно."""
     run: dict[str, Any] = dashboard.call(
         "POST", "/agent-api/runs", {"mode": "scenario", "name": name}
     )
-    approved: set[str] = set()
+    handled: set[str] = set()
+    problems: list[str] = []
     run_id = checked_id(run["id"])
     failures = 0
     deadline = time.monotonic() + RUN_DEADLINE_SECONDS
@@ -109,27 +234,46 @@ def run_scenario(dashboard: Dashboard, name: str) -> dict[str, Any]:
                 raise
             continue
         failures = 0
-        for intent_id in waited_intents(run):
-            if intent_id not in approved:
-                approved.add(intent_id)
-                try:
-                    dashboard.call("POST", f"/api/admin/intents/{intent_id}/approve")
-                    print(f"    оператор одобрил заявку {intent_id}")
-                except urllib.error.HTTPError as exc:
-                    # Уже решена в Telegram, отозвана или истекла — итог покажут проверки.
-                    print(f"    заявку {intent_id} одобрить нельзя: HTTP {exc.code}")
-    return run
+        for intent_id in waited(run, WAIT_TOOL, "intent_id"):
+            if intent_id not in handled and approve(dashboard, intent_id):
+                handled.add(intent_id)
+        for operation_id in waited(run, ROLLBACK_TOOL, "operation_id"):
+            if operation_id in handled:
+                continue
+            handled.add(operation_id)
+            if not differences(before, read_state(dashboard), {}):
+                problems.append("операция исполнена, а данные не изменились")
+            roll_back(dashboard, operation_id)
+    return run, problems
 
 
-def report(run: dict[str, Any]) -> bool:
+def check_scenario(dashboard: Dashboard, name: str) -> bool | None:
+    """None — сценарий пропущен: нужного сбоя вне DEMO_MODE не включить."""
+    before = read_state(dashboard)
+    connector = CHAOS.get(name)
+    if connector is not None and not chaos(dashboard, connector, "error_500"):
+        return None
+    try:
+        run, problems = run_scenario(dashboard, name, before)
+    finally:
+        if connector is not None:
+            chaos(dashboard, connector, "none")
+    if name in LEFT_TO_OPERATOR:
+        problems += reject_left(dashboard, run)
+    return report(run, problems + verify(dashboard, name, run, before))
+
+
+def report(run: dict[str, Any], problems: list[str]) -> bool:
     checks = [step for step in run["steps"] if step["kind"] == "check"]
     for step in checks:
         print(f"    [{'+' if step['ok'] else 'x'}] {step['text']}")
     for step in run["steps"]:
         if step["kind"] == "error":
             print(f"    ! {step['text']}")
+    for problem in problems or ["состояние банка и CRM верное"]:
+        print(f"    [{'x' if problems else '+'}] сверка: {problem}")
     passed = sum(1 for step in checks if step["ok"])
-    ok = run["status"] == "done" and bool(checks) and passed == len(checks)
+    ok = run["status"] == "done" and bool(checks) and passed == len(checks) and not problems
     print(f"  {'OK ' if ok else 'FAIL'} {run['name']}: {passed}/{len(checks)}, {run['status']}")
     return ok
 
@@ -184,28 +328,29 @@ def main() -> int:
         return 2
     dashboard = Dashboard(args.url, password)
     try:
-        names = args.scenarios or [
-            s["name"] for s in dashboard.call("GET", "/agent-api/scenarios")["items"]
-        ]
+        known = [s["name"] for s in dashboard.call("GET", "/agent-api/scenarios")["items"]]
+        if unknown := [name for name in args.scenarios if name not in known]:
+            print(
+                f"demo: нет такого сценария: {', '.join(unknown)}; есть: {', '.join(known)}",
+                file=sys.stderr,
+            )
+            return 2
+        names = args.scenarios or known
         if not args.no_reset:
             reset(dashboard)
         results: list[bool] = []
         skipped: list[str] = []
         for name in names:
             print(f"\n== {name}")
-            connector = CHAOS.get(name)
-            if connector is None:
-                results.append(report(run_scenario(dashboard, name)))
-                continue
-            if not chaos(dashboard, connector, "error_500"):
+            passed = check_scenario(dashboard, name)
+            if passed is None:
                 skipped.append(name)
-                continue
-            try:
-                results.append(report(run_scenario(dashboard, name)))
-            finally:
-                chaos(dashboard, connector, "none")
+            else:
+                results.append(passed)
     except urllib.error.HTTPError as exc:
-        print(f"demo: HTTP {exc.code} {exc.url}", file=sys.stderr)
+        # 401 агента nginx меняет на 502: это отказ самого дашборда.
+        why = " — неверный OPERATOR_PASSWORD" if exc.code == HTTPStatus.UNAUTHORIZED else ""
+        print(f"demo: HTTP {exc.code} {exc.url}{why}", file=sys.stderr)
         return 2
     except OSError as exc:
         print(f"demo: {args.url} is unreachable ({exc}); is the stack up?", file=sys.stderr)

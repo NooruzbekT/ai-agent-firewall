@@ -19,7 +19,7 @@ describe("toApiError", () => {
       "r",
     ]);
     expect(error.details).toEqual({ a: 1 });
-    expect(errorTitle(error)).toBe("Действие недоступно в текущем состоянии");
+    expect(errorTitle(error)).toBe("Действие уже недоступно");
   });
 
   it("treats a foreign 5xx body as an unavailable service", () => {
@@ -28,8 +28,11 @@ describe("toApiError", () => {
     expect(toApiError(418, undefined).code).toBe("http_418");
   });
 
-  it("falls back to the message for unknown codes", () => {
-    expect(errorTitle(new ApiError(400, "something_new", "Raw message"))).toBe("Raw message");
+  it("shows an unknown code instead of guessing", () => {
+    expect(errorTitle(new ApiError(400, "something_new", "Raw message"))).toBe(
+      "Код ошибки: something_new",
+    );
+    expect(errorTitle(new ApiError(400, "constructor", ""))).toBe("Код ошибки: constructor");
     expect(errorTitle(new Error("x"))).toBe("Неожиданная ошибка");
   });
 });

@@ -1,56 +1,97 @@
 import { useQuery } from "@tanstack/react-query";
-import { runQueries } from "@/entities/agent-run";
+import { useState } from "react";
+import { runQueries, scenarioGroups } from "@/entities/agent-run";
 import { LlmTaskForm } from "@/features/run-llm-task";
 import { ProbeBypassButton } from "@/features/probe-bypass";
 import { RunScenarioButton } from "@/features/run-scenario";
-import { EmptyState, ErrorState, Panel, Skeleton } from "@/shared/ui";
+import { EmptyState, ErrorState, Panel, Skeleton, Tabs } from "@/shared/ui";
+import { FaultHint } from "./FaultHint";
 import styles from "./ScenarioLauncher.module.css";
 
-export function ScenarioLauncher() {
+type Tab = "scenarios" | "task";
+
+function Scenarios({ current }: { current: string | null }) {
   const scenarios = useQuery(runQueries.scenarios());
   const runs = useQuery(runQueries.list());
-  const health = useQuery(runQueries.health());
   const busy = runs.data?.some((run) => run.status === "running") ?? false;
-  const agentDown = health.isError;
 
+  if (!scenarios.data)
+    return scenarios.isPending ? (
+      <Skeleton lines={10} />
+    ) : (
+      <ErrorState
+        title="Сценарии не загрузились"
+        error={scenarios.error}
+        onRetry={() => void scenarios.refetch()}
+      />
+    );
+  if (scenarios.data.length === 0) return <EmptyState title="Сценариев нет" />;
   return (
     <>
-      <Panel title="Задача для LLM" hint="агент сам решает, какие инструменты вызвать">
-        {agentDown ? (
-          <EmptyState title="Сервис агента не отвечает">Запустите стенд: make dev.</EmptyState>
-        ) : (
-          <LlmTaskForm llmReady={health.data?.llm ?? false} />
-        )}
-      </Panel>
-      <Panel
-        title="Сценарии"
-        hint="заранее заданные шаги с проверками"
-        actions={<ProbeBypassButton />}
-        flush
-      >
-        {scenarios.isSuccess ? (
-          <ol className={styles.list}>
-            {scenarios.data.map((scenario) => (
-              <li key={scenario.name}>
-                <div className={styles.row}>
-                  <span className={styles.text}>
-                    <span className={styles.description}>{scenario.description}</span>
-                    <span className={styles.name}>{scenario.name}</span>
-                  </span>
-                  <RunScenarioButton name={scenario.name} disabled={busy} />
-                </div>
+      <p className={styles.busy} role="status">
+        {busy && "Идёт запуск. Дождитесь конца или остановите его."}
+      </p>
+      {scenarioGroups(scenarios.data).map((group) => (
+        <section key={group.title} className={styles.group} aria-label={group.title}>
+          <h3 className={styles.groupTitle}>{group.title}</h3>
+          <ul className={styles.list}>
+            {group.items.map(({ scenario, hint }) => (
+              <li
+                key={scenario.name}
+                className={styles.row}
+                data-current={scenario.name === current}
+              >
+                <span>
+                  <span className={styles.title}>{scenario.title}</span>
+                  <span className={styles.hint}>{hint}</span>
+                  {scenario.name === "fail_closed" && (
+                    <span className={styles.hint}>
+                      <FaultHint />
+                    </span>
+                  )}
+                </span>
+                <RunScenarioButton name={scenario.name} title={scenario.title} disabled={busy} />
               </li>
             ))}
-          </ol>
-        ) : scenarios.isError || agentDown ? (
-          <ErrorState
-            error={scenarios.error ?? health.error}
-            onRetry={() => void scenarios.refetch()}
-          />
-        ) : (
-          <Skeleton lines={6} />
-        )}
-      </Panel>
+          </ul>
+        </section>
+      ))}
+      <div className={styles.probe}>
+        <ProbeBypassButton />
+      </div>
     </>
+  );
+}
+
+export function ScenarioLauncher({ runId = "" }: { runId?: string }) {
+  const [choice, setChoice] = useState<Tab | null>(null);
+  const health = useQuery(runQueries.health());
+  const run = useQuery({ ...runQueries.detail(runId), enabled: runId !== "" });
+  const tab = choice ?? (run.data?.mode === "llm" ? "task" : "scenarios");
+
+  return (
+    <Panel flush aria-label="Запустить агента">
+      <Tabs<Tab>
+        variant="underline"
+        label="Что запустить"
+        value={tab}
+        onChange={setChoice}
+        items={[
+          { value: "scenarios", label: "Сценарии" },
+          { value: "task", label: "Своя задача" },
+        ]}
+      />
+      {tab === "scenarios" ? (
+        <Scenarios current={run.data?.name ?? null} />
+      ) : health.isError ? (
+        <ErrorState
+          title="Агент не отвечает"
+          error={health.error}
+          onRetry={() => void health.refetch()}
+        />
+      ) : (
+        <LlmTaskForm llmReady={health.data?.llm ?? true} />
+      )}
+    </Panel>
   );
 }

@@ -7,27 +7,48 @@
   --hover: #1a2433;
   --line: #273447;
   --line-strong: #364860;
+  --control: #6b7f9e;
   --text: #e3e9f2;
-  --muted: #8a98ad;
-  --faint: #627087;
+  --on-text: #0d141e;
+  --muted: #a3b0c3;
+  --faint: #8594aa;
 
-  /* Цвета решений: только для вердиктов и статусов. */
+  /* Цвета решений: графика — без суффикса, текст — только -ink (контраст не ниже 4,5). */
   --allow: #22c55e;
   --approval: #f59e0b;
   --deny: #ef4444;
   --rollback: #3b82f6;
   --unknown: #a855f7;
   --neutral: #8a98ad;
+  --allow-ink: #86efac;
+  --approval-ink: #fcd34d;
+  --deny-ink: #fca5a5;
+  --rollback-ink: #93c5fd;
+  --unknown-ink: #d8b4fe;
+
+  --approve-bg: #14532d;
+  --approve-hover: #166534;
+  --approve-ink: #dcfce7;
+  --caution-bg: #241f1d;
+  --caution-line: #6b4d17;
+  --error-bg: #2a1b23;
+  --error-line: #7f2f35;
+  --mark-bg: #5b3d0a;
+  --mark-ink: #fde7b5;
+
+  /* Штриховка — только у текста, который написал посторонний. */
+  --tape: repeating-linear-gradient(-45deg, #f59e0b 0 5px, #4a340f 5px 10px);
 
   --font-sans: "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
 
-  --fs-xs: 12px;
-  --fs-s: 13px;
-  --fs: 14px;
-  --fs-l: 16px;
-  --fs-xl: 20px;
+  --fs-xs: 13px;
+  --fs-s: 14px;
+  --fs: 15px;
+  --fs-l: 17px;
+  --fs-xl: 22px;
   --fs-2xl: 26px;
+  --fs-num: 34px;
 
   --sp-1: 4px;
   --sp-2: 8px;
@@ -39,7 +60,7 @@
 
   --radius-s: 4px;
   --radius: 6px;
-  --radius-l: 10px;
+  --radius-l: 8px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
@@ -51,4 +72,5 @@
   --focus: 0 0 0 2px var(--bg), 0 0 0 4px #9fb4d4;
 
   --sidebar: 216px;
+  --page-max: 1704px;
 }

@@ -1,0 +1,8 @@
+.hint {
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.irreversible {
+  color: var(--deny-ink);
+}

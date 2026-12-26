@@ -1,7 +1,7 @@
 import { cn } from "@/shared/lib";
 import styles from "./BindingCode.module.css";
 
-/** Код связки (CIBA): человек сверяет его с тем, что показал агент, прежде чем одобрить. */
+/** `binding_message` из CIBA: оператор сверяет код с тем, что показал агент. */
 export function BindingCode({
   code,
   size = "medium",
@@ -12,8 +12,8 @@ export function BindingCode({
   return (
     <span
       className={cn(styles.code, size === "large" && styles.large)}
-      title="Код связки"
-      aria-label={`Код связки ${code}`}
+      role="img"
+      aria-label={`Код заявки ${code}`}
     >
       {code}
     </span>

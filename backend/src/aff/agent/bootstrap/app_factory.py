@@ -34,6 +34,6 @@ def create_app(
 
 
 def mount_routes(app: FastAPI) -> None:
-    """Общая точка для приложения и выгрузки OpenAPI (scripts/openapi.py)."""
+    """Вызывается и без контейнера: из scripts/openapi.py."""
     app.include_router(runs.router)
     app.include_router(runs.health_router)

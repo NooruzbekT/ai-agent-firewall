@@ -9,4 +9,3 @@ export type {
   Reversibility,
   Simulation,
 } from "./model/types";
-export { ActionTitle } from "./ui/ActionTitle";

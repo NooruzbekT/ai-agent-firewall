@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Mapping
+from decimal import Decimal, InvalidOperation
 from typing import Final
 from urllib.parse import quote
 
@@ -26,7 +27,7 @@ COMPENSATION_HEADER: Final = "X-Compensation"
 UNAVAILABLE: Final = CONNECTOR_UNAVAILABLE
 INDETERMINATE: Final = "upstream_indeterminate"
 
-# Upstream отказал самому шлюзу: симуляция ничего не говорит о действии.
+# Цель отказала самому шлюзу: о действии такой ответ ничего не говорит.
 GATEWAY_REJECTED: Final = frozenset({401, 403, 429})
 # 409 с этим кодом: запрос с тем же ключом идемпотентности ещё исполняется.
 KEY_IN_USE: Final = "idempotency_key_in_use"
@@ -45,7 +46,7 @@ class UnsafePathValueError(UpstreamError):
 
 
 def path_segment(value: JsonValue) -> str:
-    """Кодируется и вдобавок ограничивается: прокси перед реальным API может
+    """Опасное значение отклоняется, а не только кодируется: прокси перед реальным API может
     декодировать `%2F` или `..`."""
     text = str(value)
     if _UNSAFE_SEGMENT_RE.search(text) or text in {".", ".."}:
@@ -59,6 +60,22 @@ def fill_path(template: str, params: JsonObject) -> str:
 
 def as_object(value: JsonValue) -> JsonObject:
     return value if isinstance(value, Mapping) else {}
+
+
+def decimal_of(value: JsonValue) -> Decimal | None:
+    """Число из ответа цели, записанное числом или строкой; None — не число."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def same_amount(left: JsonValue, right: JsonValue) -> bool:
+    number = decimal_of(left)
+    return number is not None and number == decimal_of(right)
 
 
 async def send_write(
@@ -95,7 +112,7 @@ async def send_compensation(
     body: JsonValue | None,
     idempotency_key: str,
 ) -> str | None:
-    """Код ошибки или None, если upstream принял компенсацию."""
+    """Код ошибки; None — цель приняла компенсацию."""
     try:
         response = await client.request(
             method,

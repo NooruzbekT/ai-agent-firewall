@@ -1,24 +1,37 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import RowMapping
 
 from aff.gateway.domain.entities.audit_event import AuditEvent, AuditEventType, AuditRecord
 from aff.gateway.domain.entities.intent import Intent
-from aff.gateway.domain.entities.operation import Operation
+from aff.gateway.domain.entities.operation import Operation, ReconcileState
 from aff.gateway.domain.entities.token import IntentToken
+from aff.gateway.domain.services.journal_state import StoredState
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Decision, Effect
-from aff.gateway.domain.value_objects.enums import Reversibility, Simulation
+from aff.gateway.domain.value_objects.enums import (
+    ClosedReason,
+    IntentStatus,
+    Reversibility,
+    Simulation,
+)
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from aff.gateway.domain.value_objects.preview import DiffItem, Preview
 from aff.gateway.domain.value_objects.risk import RiskAssessment, RiskLevel
+from aff.gateway.infrastructure.db.column_types import parse_utc
 from aff.gateway.infrastructure.db.jsoncodec import dumps, loads
 from aff.shared.jsontypes import JsonObject, JsonValue
 
+# Даты в строке — текст, как хранятся: битая ломает разбор своей строки, а не чтение остальных.
 type Row = RowMapping
+
+
+def _time(text: str | None) -> datetime | None:
+    return parse_utc(text) if text is not None else None
 
 
 def _object(text: str | None) -> JsonObject:
@@ -149,15 +162,23 @@ def intent_from_row(row: Row) -> Intent:
         decision=decision_from_json(_object(row["decision_json"])),
         preview=preview_from_json(_object(row["preview_json"])),
         risk=risk_from_json(_object(row["risk_json"])),
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        created_at=parse_utc(row["created_at"]),
+        updated_at=parse_utc(row["updated_at"]),
         reason=row["reason"],
         decided_by=row["decided_by"],
-        decided_at=row["decided_at"],
-        expires_at=row["expires_at"],
+        decided_at=_time(row["decided_at"]),
+        expires_at=_time(row["expires_at"]),
         cancel_reason=row["cancel_reason"],
         session=row["session"],
+        closed_reason=_closed_reason(row),
     )
+
+
+def _closed_reason(row: Row) -> ClosedReason | None:
+    """Без отозванного токена заявку закрывает только смена политики до одобрения."""
+    if row["status"] != str(IntentStatus.INVALIDATED):
+        return None
+    return ClosedReason(row["revoked_reason"] or ClosedReason.POLICY_CHANGED)
 
 
 def token_to_row(token: IntentToken) -> dict[str, Any]:
@@ -179,9 +200,9 @@ def token_from_row(row: Row) -> IntentToken:
         intent_id=row["intent_id"],
         params_hash=ParamsFingerprint(row["params_hash"]),
         status=row["status"],
-        issued_at=row["issued_at"],
-        expires_at=row["expires_at"],
-        used_at=row["used_at"],
+        issued_at=parse_utc(row["issued_at"]),
+        expires_at=parse_utc(row["expires_at"]),
+        used_at=_time(row["used_at"]),
         revoked_reason=row["revoked_reason"],
     )
 
@@ -203,6 +224,11 @@ def operation_to_row(operation: Operation) -> dict[str, Any]:
         "executed_at": operation.executed_at,
         "rolled_back_at": operation.rolled_back_at,
         "updated_at": operation.updated_at,
+        "reconcile_attempts": operation.reconcile.attempts,
+        "reconcile_next_at": operation.reconcile.next_at,
+        "reconcile_stopped_at": operation.reconcile.stopped_at,
+        "reconcile_blocked_at": operation.reconcile.blocked_at,
+        "reconcile_closed_at": operation.reconcile.closed_at,
     }
 
 
@@ -214,16 +240,68 @@ def operation_from_row(row: Row) -> Operation:
         action=ActionName.parse(row["action"]),
         params=_object(row["params_json"]),
         status=row["status"],
-        updated_at=row["updated_at"],
+        updated_at=parse_utc(row["updated_at"]),
         external_ref=row["external_ref"],
         result=_object(row["result_json"]),
         compensation_data=_object(row["compensation_data_json"]),
         compensation_result=(
             _object(compensation_result) if compensation_result is not None else None
         ),
-        executed_at=row["executed_at"],
-        rolled_back_at=row["rolled_back_at"],
+        executed_at=_time(row["executed_at"]),
+        rolled_back_at=_time(row["rolled_back_at"]),
+        reconcile=ReconcileState(
+            attempts=row["reconcile_attempts"],
+            next_at=_time(row["reconcile_next_at"]),
+            stopped_at=_time(row["reconcile_stopped_at"]),
+            blocked_at=_time(row["reconcile_blocked_at"]),
+            closed_at=_time(row["reconcile_closed_at"]),
+        ),
     )
+
+
+def stored_state_from_rows(row: Row, operation: Row | None, token: Row | None) -> StoredState:
+    return StoredState(
+        intent_id=row["id"],
+        agent_id=row["agent_id"],
+        status=row["status"],
+        params_hash=row["params_hash"],
+        actual_hash=_params_hash(row),
+        effect=_effect(row["decision_json"]),
+        decided_by=row["decided_by"],
+        operation_id=operation["id"] if operation is not None else None,
+        operation_status=operation["status"] if operation is not None else None,
+        operation_hash=_params_hash(operation) if operation is not None else None,
+        external_ref=operation["external_ref"] if operation is not None else None,
+        readable=_readable(row, operation, token),
+    )
+
+
+def _params_hash(row: Row) -> str:
+    try:
+        return ParamsFingerprint.of(
+            ActionName.parse(row["action"]), _object(row["params_json"])
+        ).value
+    except Exception:
+        return ""
+
+
+def _effect(decision_json: str) -> str:
+    try:
+        return str(_object(decision_json).get("effect"))
+    except Exception:
+        return ""
+
+
+def _readable(row: Row, operation: Row | None, token: Row | None) -> bool:
+    try:
+        intent_from_row(row)
+        if operation is not None:
+            operation_from_row(operation)
+        if token is not None:
+            token_from_row(token)
+    except Exception:
+        return False
+    return True
 
 
 def audit_to_row(record: AuditRecord) -> dict[str, Any]:
@@ -247,7 +325,7 @@ def audit_to_row(record: AuditRecord) -> dict[str, Any]:
 def audit_from_row(row: Row) -> AuditRecord:
     event = AuditEvent(
         id=row["id"],
-        ts=row["ts"],
+        ts=parse_utc(row["ts"]),
         event=AuditEventType(row["event"]),
         actor=row["actor"],
         data=_object(row["data_json"]),

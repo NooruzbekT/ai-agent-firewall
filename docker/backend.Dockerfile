@@ -19,6 +19,7 @@ WORKDIR /app/backend
 COPY backend/config ./config
 COPY backend/src ./src
 COPY scripts/dev.py scripts/egress_proxy.py /app/scripts/
+COPY .env.example /app/
 # Корень контейнера read-only, поэтому байткод — при сборке. Пустой том наследует владельца data/.
 RUN python -m compileall -q src /app/scripts \
     && mkdir data && chown aff:aff data

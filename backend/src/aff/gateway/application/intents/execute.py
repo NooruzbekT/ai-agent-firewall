@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from aff.gateway.application.audit import GATEWAY_ACTOR, AuditWriter
 from aff.gateway.application.dto import AgentContext, ExecuteCommand, ExecuteResult
 from aff.gateway.application.notify import notify_safely
-from aff.gateway.application.operations.outcome import apply_outcome, is_conclusive
+from aff.gateway.application.operations.outcome import (
+    alert_late_success,
+    apply_outcome,
+    is_conclusive,
+    is_late_success,
+)
 from aff.gateway.application.policies import PolicyHolder
 from aff.gateway.application.retry import persist_outcome
 from aff.gateway.domain.connectors import (
@@ -39,15 +44,14 @@ from aff.gateway.domain.ports.params_validator import ParamsValidator
 from aff.gateway.domain.ports.system import Clock, IdGenerator
 from aff.gateway.domain.ports.token_signer import TokenSigner
 from aff.gateway.domain.ports.uow import UnitOfWork, UnitOfWorkFactory
-from aff.gateway.domain.services.policy_recheck import blocking_decision
-from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
+from aff.gateway.domain.value_objects.enums import ClosedReason, IntentStatus, OperationStatus
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from aff.shared.ids import IdPrefix
 from aff.shared.jsontypes import JsonValue
 
 ENDPOINT = "execute"
-PARAMS_MISMATCH_REASON = "params_mismatch"
-POLICY_CHANGED_REASON = "policy_changed"
+PARAMS_MISMATCH_REASON = ClosedReason.PARAMS_MISMATCH
+POLICY_CHANGED_REASON = ClosedReason.POLICY_CHANGED
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,24 +166,24 @@ class ExecuteIntent:
             raise UnknownActionError(details={"action": str(intent.action)})
         connector, spec = found
 
-        if not self._params_match(spec, cmd, token):
+        # Токен подписан, а строка заявки — нет: исполняются params из базы.
+        stored = ParamsFingerprint.of(intent.action, intent.params).matches(token.params_hash)
+        if not stored or not self._params_match(spec, cmd, token):
             token.revoke(PARAMS_MISMATCH_REASON)
             await uow.tokens.save(token)
             if intent.can_transition(IntentStatus.INVALIDATED):
-                intent.invalidate(now)
+                intent.invalidate(now, PARAMS_MISMATCH_REASON)
                 await uow.intents.save(intent)
-            raise ParamsMismatchError(details={"intent_id": intent.id})
+            raise ParamsMismatchError(details={"intent_id": intent.id, "stored": not stored})
 
         # После проверок токена: token_revoked / token_expired приоритетнее invalid_state.
         intent.assert_executable()
         # Политику могли ужесточить после выдачи токена.
-        blocking = blocking_decision(
-            self._policies.current, intent, human_approved=intent.decided_by is not None
-        )
+        blocking = await self._policies.recheck(uow, intent, now)
         if blocking is not None:
             token.revoke(POLICY_CHANGED_REASON)
             await uow.tokens.save(token)
-            intent.invalidate(now)
+            intent.invalidate(now, POLICY_CHANGED_REASON)
             await uow.intents.save(intent)
             raise PolicyChangedError(
                 details={
@@ -237,6 +241,7 @@ class ExecuteIntent:
         if isinstance(exc, TokenAlreadyUsedError):
             events = [AuditEventType.TOKEN_REUSE_ATTEMPT]
         elif isinstance(exc, ParamsMismatchError):
+            details["stored"] = exc.details["stored"] is True
             events = [AuditEventType.PARAMS_MISMATCH, AuditEventType.TOKEN_REVOKED]
         elif isinstance(exc, PolicyChangedError):
             details["effect"] = str(exc.details["effect"])
@@ -262,7 +267,7 @@ class ExecuteIntent:
         try:
             return await authorized.connector.execute(authorized.spec, intent.params, intent.id)
         except Exception as exc:
-            # Запрос мог дойти до цели: считать, что не дошёл, нельзя.
+            # Запрос мог дойти до цели: исход неизвестен, это не отказ.
             return ExecutionResult(
                 ExecutionOutcome.UNKNOWN, error=f"execute_error:{type(exc).__name__}"
             )
@@ -309,4 +314,6 @@ class ExecuteIntent:
                     request_id=ctx.request_id,
                 )
             await uow.commit()
+        if is_late_success(events):
+            await alert_late_success(self._uow, self._notifier, operation)
         return operation

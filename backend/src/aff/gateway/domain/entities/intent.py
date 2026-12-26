@@ -11,7 +11,7 @@ from aff.gateway.domain.errors import (
 )
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.decision import Decision, Effect
-from aff.gateway.domain.value_objects.enums import IntentStatus
+from aff.gateway.domain.value_objects.enums import ClosedReason, IntentStatus
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from aff.gateway.domain.value_objects.preview import Preview
 from aff.gateway.domain.value_objects.risk import RiskAssessment
@@ -25,20 +25,28 @@ INTENT_TRANSITIONS: dict[IntentStatus, frozenset[IntentStatus]] = {
     S.APPROVED: frozenset({S.EXECUTING, S.INVALIDATED, S.EXPIRED, S.CANCELLED}),
     S.EXECUTING: frozenset({S.EXECUTED, S.FAILED, S.UNKNOWN}),
     S.UNKNOWN: frozenset({S.EXECUTED, S.FAILED}),
+    S.FAILED: frozenset({S.EXECUTED}),
     S.EXECUTED: frozenset({S.ROLLED_BACK}),
 }
 
 DEFAULT_SESSION = "default"
 
-# Base32 Крокфорда: без I, L, O, U — код читают глазами; 256 делится на 32 без смещения.
+# Base32 Крокфорда: без I, L, O, U — код читают глазами; 256 кратно 32, смещения нет.
 _CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 BINDING_CODE_LENGTH = 4
 
-_INITIAL_STATUS = {
+INITIAL_STATUS = {
     Effect.DENY: S.DENIED,
     Effect.REQUIRE_APPROVAL: S.PENDING_APPROVAL,
     Effect.ALLOW: S.APPROVED,
 }
+
+
+def binding_code(intent_id: str) -> str:
+    """Аналог `binding_message` из CIBA: человек сверяет код в карточке, панели и шагах
+    агента. Не секрет."""
+    digest = hashlib.sha256(intent_id.encode()).digest()[:BINDING_CODE_LENGTH]
+    return "".join(_CODE_ALPHABET[b % len(_CODE_ALPHABET)] for b in digest)
 
 
 @dataclass(slots=True)
@@ -60,16 +68,14 @@ class Intent:
     expires_at: datetime | None = None
     cancel_reason: str | None = None
     session: str = DEFAULT_SESSION
+    closed_reason: ClosedReason | None = None
 
     def __post_init__(self) -> None:
         self.status = IntentStatus(self.status)
 
     @property
     def binding_code(self) -> str:
-        """Аналог `binding_message` из CIBA: человек сверяет код в карточке, панели и шагах
-        агента. Не секрет."""
-        digest = hashlib.sha256(self.id.encode()).digest()[:BINDING_CODE_LENGTH]
-        return "".join(_CODE_ALPHABET[b % len(_CODE_ALPHABET)] for b in digest)
+        return binding_code(self.id)
 
     @classmethod
     def create(
@@ -93,7 +99,7 @@ class Intent:
             action=action,
             params=params,
             params_hash=ParamsFingerprint.of(action, params),
-            status=_INITIAL_STATUS[decision.effect],
+            status=INITIAL_STATUS[decision.effect],
             decision=decision,
             preview=preview,
             risk=risk,
@@ -108,10 +114,6 @@ class Intent:
         """Заявку видит и отзывает только создавший её сеанс: иначе другой запуск того же агента
         (под инъекцией) забрал бы одобренный токен и исполнил чужую заявку."""
         return self.agent_id == agent_id and self.session == session
-
-    @property
-    def is_terminal(self) -> bool:
-        return self.status not in INTENT_TRANSITIONS
 
     def can_transition(self, to: IntentStatus) -> bool:
         return to in INTENT_TRANSITIONS.get(self.status, frozenset())
@@ -141,8 +143,9 @@ class Intent:
     def expire(self, at: datetime) -> None:
         self._transition(S.EXPIRED, at)
 
-    def invalidate(self, at: datetime) -> None:
+    def invalidate(self, at: datetime, reason: ClosedReason) -> None:
         self._transition(S.INVALIDATED, at)
+        self.closed_reason = reason
 
     def cancel(self, at: datetime, reason: str | None = None) -> None:
         """Отзыв агентом не требует человека: он только сужает права."""
@@ -164,6 +167,13 @@ class Intent:
     def mark_rolled_back(self, at: datetime) -> None:
         self._transition(S.ROLLED_BACK, at)
 
+    def refresh_preview(self, preview: Preview, risk: RiskAssessment, at: datetime) -> None:
+        """Срок решения не продлевается."""
+        self.ensure_can_move(S.APPROVED)
+        self.preview = preview
+        self.risk = risk
+        self.updated_at = at
+
     def bind_token_expiry(self, expires_at: datetime) -> None:
         """Одобренная заявка истекает вместе со своим токеном."""
         if self.status is not S.APPROVED:
@@ -174,7 +184,6 @@ class Intent:
         self.expires_at = expires_at
 
     def assert_executable(self) -> None:
-        """Вызывается после проверок токена, поэтому ошибки токена приоритетнее."""
         if self.status is S.APPROVED:
             return
         details = {"intent_id": self.id, "status": str(self.status)}

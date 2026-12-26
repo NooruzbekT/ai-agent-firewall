@@ -8,7 +8,10 @@
 
 .item {
   display: grid;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--sp-1);
+  overflow-wrap: anywhere;
 }
 
 .item + .item {
@@ -16,39 +19,11 @@
   border-top: 1px solid var(--line);
 }
 
-.head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
 .action {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
 }
 
-.action:hover {
-  text-decoration: underline;
-}
-
-.time {
+.note {
   color: var(--muted);
   font-size: var(--fs-s);
-}
-
-.label {
-  color: var(--faint);
-  font-size: var(--fs-xs);
-}
-
-.reason {
-  margin: 0;
-  padding-left: var(--sp-3);
-  border-left: 2px solid var(--line-strong);
-  overflow-wrap: anywhere;
 }

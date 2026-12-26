@@ -24,7 +24,3 @@ export function groupSteps(steps: readonly RunStep[]): StepItem[] {
   }
   return items;
 }
-
-export function checksOf(steps: readonly RunStep[]): RunStep[] {
-  return steps.filter((s) => s.kind === "check");
-}

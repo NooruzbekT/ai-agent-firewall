@@ -214,7 +214,7 @@ async def test_upstream_500_on_execute_is_unknown(gateway: Gateway) -> None:
 async def test_business_rejection_on_execute_is_upstream_error(gateway: Gateway) -> None:
     intent_id, token = await approved_transfer(gateway)
     async with gateway.admin(gateway.bank) as admin:
-        # Лимит снижается между preview и execute: теперь цель отклоняет перевод.
+        # Лимит снижен после preview: перевод отклонит сама цель.
         lowered = await admin.put("/accounts/ACC-1001/limit", json={"limit": "0.00"})
         assert lowered.status_code == 200
 

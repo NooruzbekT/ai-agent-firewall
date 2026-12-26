@@ -71,7 +71,12 @@ class HttpGatewayClient:
             response = await self._client.request(method, path, json=body, headers=self._headers)
         except httpx2.HTTPError as exc:
             raise GatewayUnavailableError(type(exc).__name__) from exc
-        return GatewayReply(response.status_code, _json(response))
+        retry_after = response.headers.get("Retry-After", "")
+        return GatewayReply(
+            response.status_code,
+            _json(response),
+            int(retry_after) if retry_after.isdecimal() else None,
+        )
 
 
 def _seg(value: str) -> str:

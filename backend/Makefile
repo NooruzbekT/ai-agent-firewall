@@ -8,30 +8,35 @@ else
 endif
 PY := $(VENV_BIN)/python
 
-.PHONY: venv install lint fmt test test-unit test-e2e dev reset
+.PHONY: install lint fmt test test-unit test-integration test-e2e dev reset
 
-venv:
+.venv/pyvenv.cfg:
 	$(PYTHON) -m venv .venv
 
-install: venv
-	$(PY) -m pip install --upgrade pip
-	$(PY) -m pip install -e .[dev]
+# Последним — pip check: lock мог отстать от pyproject.toml.
+install: .venv/pyvenv.cfg
+	$(PY) -m pip install --require-hashes --only-binary=:all: -r requirements-dev.lock
+	$(PY) -m pip install --no-deps --no-build-isolation -e .
+	$(PY) -m pip check
 
 lint:
-	$(PY) -m ruff check src tests
-	$(PY) -m ruff format --check src tests
+	$(PY) -m ruff check src tests ../scripts
+	$(PY) -m ruff format --check src tests ../scripts
 	$(PY) -m mypy
 	$(VENV_BIN)/lint-imports
 
 fmt:
-	$(PY) -m ruff format src tests
-	$(PY) -m ruff check --fix src tests
+	$(PY) -m ruff format src tests ../scripts
+	$(PY) -m ruff check --fix src tests ../scripts
 
 test:
 	$(PY) -m pytest
 
 test-unit:
 	$(PY) -m pytest tests/unit
+
+test-integration:
+	$(PY) -m pytest tests/integration tests/contract
 
 test-e2e:
 	$(PY) -m pytest tests/e2e

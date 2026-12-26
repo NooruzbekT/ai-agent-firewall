@@ -1,13 +1,14 @@
 import { Link } from "react-router";
 import { routes } from "@/shared/config";
-import { EmptyState, Page } from "@/shared/ui";
+import { Page, PageHeader } from "@/shared/ui";
 
 export function NotFoundPage() {
   return (
     <Page>
-      <EmptyState title="Такой страницы нет">
-        <Link to={routes.overview}>Вернуться к обзору</Link>
-      </EmptyState>
+      <PageHeader title="Такой страницы нет" />
+      <Link to={routes.overview} viewTransition>
+        К обзору
+      </Link>
     </Page>
   );
 }

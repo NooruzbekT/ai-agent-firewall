@@ -468,11 +468,19 @@ export interface components {
             /** Median Decision Seconds */
             median_decision_seconds: number | null;
         };
+        /** ApproveRequest */
+        ApproveRequest: {
+            /**
+             * Preview Version
+             * @description intent.preview.version, который видел оператор; другой — 409
+             */
+            preview_version?: string | null;
+        };
         /**
          * AuditEventType
          * @enum {string}
          */
-        AuditEventType: "agent_request" | "auth_failed" | "policy_evaluated" | "shadow_executed" | "intent_denied" | "approval_requested" | "approval_granted" | "approval_rejected" | "approval_expired" | "token_issued" | "token_rejected" | "token_reuse_attempt" | "params_mismatch" | "token_revoked" | "operation_executed" | "operation_failed" | "rollback_requested" | "rollback_completed" | "rollback_failed" | "bypass_attempt_blocked" | "shadow_failed" | "operation_unknown" | "connector_unavailable" | "policy_reloaded" | "policy_changed" | "operation_started" | "intent_expired" | "intent_cancelled" | "chaos_changed" | "demo_reset";
+        AuditEventType: "agent_request" | "auth_failed" | "policy_evaluated" | "shadow_executed" | "intent_denied" | "approval_requested" | "approval_granted" | "approval_rejected" | "approval_expired" | "token_issued" | "token_rejected" | "token_reuse_attempt" | "params_mismatch" | "token_revoked" | "operation_executed" | "operation_failed" | "rollback_requested" | "rollback_completed" | "rollback_failed" | "bypass_attempt_blocked" | "shadow_failed" | "operation_unknown" | "connector_unavailable" | "policy_reloaded" | "policy_changed" | "preview_changed" | "operation_started" | "intent_expired" | "intent_cancelled" | "chaos_changed" | "demo_reset";
         /** AuditEventView */
         AuditEventView: {
             /** Id */
@@ -491,6 +499,8 @@ export interface components {
             agent_id: string | null;
             /** Intent Id */
             intent_id: string | null;
+            /** Binding Code */
+            binding_code: string | null;
             /** Operation Id */
             operation_id: string | null;
             /** Request Id */
@@ -510,7 +520,17 @@ export interface components {
             items: components["schemas"]["AuditEventView"][];
             /** Next Cursor */
             next_cursor: string | null;
+            /**
+             * Damaged
+             * @description Нечитаемые строки этой страницы: id, для журнала — seq. Базу правили в обход шлюза
+             */
+            damaged: string[];
         };
+        /**
+         * AuditProblem
+         * @enum {string}
+         */
+        AuditProblem: "chain" | "anchor" | "state" | "not_confirmed";
         /** AuditVerifyView */
         AuditVerifyView: {
             /** Valid */
@@ -524,6 +544,10 @@ export interface components {
              * @default false
              */
             anchor_mismatch: boolean;
+            /** State Checked */
+            state_checked: number;
+            /** State Mismatches */
+            state_mismatches: components["schemas"]["StateMismatchView"][];
         };
         /** CancelRequest */
         CancelRequest: {
@@ -546,8 +570,14 @@ export interface components {
             mode: components["schemas"]["ChaosMode"];
         };
         /**
+         * ClosedReason
+         * @description Почему заявка стала `invalidated`.
+         * @enum {string}
+         */
+        ClosedReason: "params_mismatch" | "policy_changed" | "revoked_by_admin";
+        /**
          * CompensationView
-         * @description Снимки — данные цели (у агента — по `agent_fields`); `error` — код шлюза.
+         * @description Снимки — данные цели (у агента — по `agent_fields`); `error` — код шлюза или цели.
          */
         CompensationView: {
             /** Succeeded */
@@ -574,8 +604,16 @@ export interface components {
         ConnectorView: {
             /** Name */
             name: string;
-            /** Healthy */
+            /**
+             * Healthy
+             * @description Проходят и /health, и чтение всех ресурсов
+             */
             healthy: boolean;
+            /**
+             * Error
+             * @description Код первой ошибки, тот же, что в resources сводки; null — работает
+             */
+            error: string | null;
             /** Demo Controls */
             demo_controls: boolean;
             chaos_mode: components["schemas"]["ChaosMode"] | null;
@@ -727,6 +765,8 @@ export interface components {
             expires_at: string | null;
             /** Cancel Reason */
             cancel_reason: string | null;
+            /** @description Заполнена, когда статус `invalidated` */
+            closed_reason: components["schemas"]["ClosedReason"] | null;
             /** Session */
             session: string;
         };
@@ -736,8 +776,32 @@ export interface components {
             items: components["schemas"]["IntentView"][];
             /** Next Cursor */
             next_cursor: string | null;
+            /**
+             * Damaged
+             * @description Нечитаемые строки этой страницы: id, для журнала — seq. Базу правили в обход шлюза
+             */
+            damaged: string[];
         };
         JsonValue: unknown;
+        /** LimitView */
+        LimitView: {
+            /** Field */
+            field: string | null;
+            /** Window Seconds */
+            window_seconds: number;
+            /** Max */
+            max: string;
+            /** Per Agent */
+            per_agent: boolean;
+            /** Group By */
+            group_by: string[];
+        };
+        /**
+         * MismatchReason
+         * @description Чем строки заявки и операции расходятся с журналом.
+         * @enum {string}
+         */
+        MismatchReason: "params_changed" | "status_changed" | "decision_changed" | "operation_changed" | "unrecorded" | "missing" | "unreadable";
         /**
          * OperationStatus
          * @enum {string}
@@ -749,6 +813,8 @@ export interface components {
             id: string;
             /** Intent Id */
             intent_id: string;
+            /** Binding Code */
+            binding_code: string;
             /** Action */
             action: string;
             /** Params */
@@ -761,6 +827,11 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
             compensation: components["schemas"]["CompensationView"] | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
             /** Executed At */
             executed_at: string | null;
             /** Rolled Back At */
@@ -772,16 +843,24 @@ export interface components {
             items: components["schemas"]["OperationView"][];
             /** Next Cursor */
             next_cursor: string | null;
+            /**
+             * Damaged
+             * @description Нечитаемые строки этой страницы: id, для журнала — seq. Базу правили в обход шлюза
+             */
+            damaged: string[];
         };
         /**
          * Operator
          * @enum {string}
          */
-        Operator: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "not_in" | "contains_any" | "matches";
+        Operator: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "not_in" | "contains_any" | "matches" | "present";
         /** PolicyView */
         PolicyView: {
             /** Raw */
             raw: string;
+            /** Sha256 */
+            sha256: string;
+            human_from_risk: components["schemas"]["RiskLevel"] | null;
             /**
              * Default Effect
              * @enum {string}
@@ -822,6 +901,11 @@ export interface components {
             effects: components["schemas"]["EffectsView"];
             /** Error */
             error: string | null;
+            /**
+             * Version
+             * @description Отпечаток для approve; в ответах агенту — null
+             */
+            version: string | null;
         };
         /** ReadRuleView */
         ReadRuleView: {
@@ -924,12 +1008,19 @@ export interface components {
             agents: string[] | null;
             /** Conditions */
             conditions: components["schemas"]["ConditionView"][];
+            limit: components["schemas"]["LimitView"] | null;
         };
         /**
          * Simulation
          * @enum {string}
          */
         Simulation: "native" | "snapshot" | "none";
+        /** StateMismatchView */
+        StateMismatchView: {
+            /** Intent Id */
+            intent_id: string;
+            reason: components["schemas"]["MismatchReason"];
+        };
         /** SummaryView */
         SummaryView: {
             counters: components["schemas"]["CountersView"];
@@ -940,6 +1031,9 @@ export interface components {
             audit_valid: boolean;
             /** Audit Checked */
             audit_checked: number;
+            audit_problem: components["schemas"]["AuditProblem"] | null;
+            /** Audit Verified At */
+            audit_verified_at: string | null;
         };
         /** ToolFunctionView */
         ToolFunctionView: {
@@ -1021,6 +1115,15 @@ export interface operations {
                     "application/json": components["schemas"]["PreviewResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1057,6 +1160,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1077,6 +1189,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1109,6 +1230,15 @@ export interface operations {
                     "application/json": components["schemas"]["PreviewResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1145,6 +1275,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1165,6 +1304,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1201,6 +1349,15 @@ export interface operations {
                     "application/json": components["schemas"]["PreviewResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1237,6 +1394,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1257,6 +1423,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1302,6 +1477,15 @@ export interface operations {
                     "application/json": components["schemas"]["ExecuteResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1338,6 +1522,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1358,6 +1551,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1390,6 +1592,15 @@ export interface operations {
                     "application/json": components["schemas"]["RollbackResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1426,6 +1637,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1446,6 +1666,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1476,6 +1705,15 @@ export interface operations {
                     "application/json": components["schemas"]["ActionsResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1512,6 +1750,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1532,6 +1779,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1562,6 +1818,15 @@ export interface operations {
                     "application/json": components["schemas"]["ToolsResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1598,6 +1863,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1618,6 +1892,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1651,6 +1934,15 @@ export interface operations {
                     "application/json": components["schemas"]["ResourceResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1680,6 +1972,15 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1714,6 +2015,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
         };
     };
     get_summary_admin_summary_get: {
@@ -1734,6 +2044,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SummaryView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
                 };
             };
             /** @description Unauthorized */
@@ -1772,6 +2091,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1781,8 +2109,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1818,6 +2164,15 @@ export interface operations {
                     "application/json": components["schemas"]["IntentsPage"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1854,6 +2209,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1863,8 +2227,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1896,6 +2278,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminIntentView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -1932,6 +2323,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -1941,8 +2341,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1963,7 +2381,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -1972,6 +2394,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminIntentView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
                 };
             };
             /** @description Unauthorized */
@@ -2010,6 +2441,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2019,8 +2459,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2052,6 +2510,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminIntentView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2088,6 +2555,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2097,8 +2573,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2130,6 +2624,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminIntentView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2166,6 +2669,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2175,8 +2687,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2212,6 +2742,15 @@ export interface operations {
                     "application/json": components["schemas"]["OperationsPage"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2248,6 +2787,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2257,8 +2805,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2290,6 +2856,15 @@ export interface operations {
                     "application/json": components["schemas"]["RollbackResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2326,6 +2901,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2335,8 +2919,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2377,6 +2979,15 @@ export interface operations {
                     "application/json": components["schemas"]["ReconcileResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2413,6 +3024,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2422,8 +3042,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2459,6 +3097,15 @@ export interface operations {
                     "application/json": components["schemas"]["AuditPage"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2495,6 +3142,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2504,8 +3160,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2535,6 +3209,15 @@ export interface operations {
                     "application/json": components["schemas"]["AuditVerifyView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2571,6 +3254,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2580,8 +3272,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2611,6 +3321,15 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2647,6 +3366,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2656,8 +3384,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2687,6 +3433,15 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2723,6 +3478,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2732,8 +3496,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2763,6 +3545,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorsResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2799,6 +3590,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2808,8 +3608,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2845,6 +3663,15 @@ export interface operations {
                     "application/json": components["schemas"]["ChaosView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2881,6 +3708,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2890,8 +3726,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2921,6 +3775,15 @@ export interface operations {
                     "application/json": components["schemas"]["ResetView"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -2957,6 +3820,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -2966,8 +3838,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorView"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorView"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

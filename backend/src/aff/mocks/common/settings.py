@@ -24,18 +24,23 @@ class MockSettings:
             )
 
 
-def _flag(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+def _flag(name: str) -> bool:
+    """Пустое значение включает, как `${VAR:-true}` в Compose."""
+    value = os.environ.get(name, "false").strip().lower() or "true"
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false")
 
 
 def load_settings(prefix: str) -> MockSettings:
-    """Окружение: `<PREFIX>_API_KEY`, `<PREFIX>_DB_PATH`, `MOCK_*`, `GATEWAY_SIGNING_SECRET`."""
     env = os.environ
     return MockSettings(
         service=prefix.lower(),
         api_key=env.get(f"{prefix}_API_KEY", ""),
         db_path=env.get(f"{prefix}_DB_PATH", f"data/{prefix.lower()}-mock.db"),
-        require_signature=_flag(env.get("MOCK_REQUIRE_GATEWAY_SIGNATURE")),
+        require_signature=_flag("MOCK_REQUIRE_GATEWAY_SIGNATURE"),
         signing_secret=env.get("GATEWAY_SIGNING_SECRET", ""),
         timeout_delay_seconds=float(env.get("MOCK_TIMEOUT_DELAY_SECONDS", "30")),
         slow_delay_seconds=float(env.get("MOCK_SLOW_DELAY_SECONDS", "2")),

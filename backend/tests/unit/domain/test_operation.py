@@ -40,7 +40,7 @@ def test_start_is_executing(make_operation: OperationFactory) -> None:
 
 
 def test_terminal_statuses() -> None:
-    assert set(S) - set(OPERATION_TRANSITIONS) == {S.FAILED, S.ROLLED_BACK}
+    assert set(S) - set(OPERATION_TRANSITIONS) == {S.ROLLED_BACK}
 
 
 @pytest.mark.parametrize(("src", "dst"), ALLOWED, ids=lambda s: str(s))

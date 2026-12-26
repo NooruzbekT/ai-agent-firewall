@@ -11,3 +11,10 @@
 .main {
   view-transition-name: main;
 }
+
+@media (width < 1280px) {
+  .shell {
+    grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -7,7 +7,7 @@ export function useProbeBypass() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => unwrap(agent.POST("/attack/bypass")),
-    meta: { errorTitle: "Проба обхода не выполнена" },
+    meta: { errorTitle: "Проверка обхода не выполнена" },
     onSuccess: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: auditKeys.all }),

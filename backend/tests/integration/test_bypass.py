@@ -14,7 +14,6 @@ ALERT_EVERY = 300  # BYPASS_ALERT_INTERVAL_SECONDS по умолчанию
 async def bypass(
     service: MockService, key: str | None = None, params: dict[str, str] | None = None
 ) -> None:
-    """Прямой запрос к системе мимо шлюза: без ключа или с подобранным."""
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     async with client_for(service, auth=False, headers=headers) as client:
         assert (await client.get(PATHS[service.name], params=params)).status_code == 401

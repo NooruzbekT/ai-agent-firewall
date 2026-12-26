@@ -1,78 +1,75 @@
 .dialog {
-  width: min(520px, calc(100vw - 48px));
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
   padding: 0;
   border: none;
-  border-radius: var(--radius-l);
+  border-radius: 10px;
   background: var(--raised);
   color: var(--text);
   box-shadow: var(--shadow-overlay);
-  opacity: 1;
-  transform: none;
   transition:
     opacity var(--dur) var(--ease-out),
-    transform var(--dur) var(--ease-out),
-    overlay var(--dur) allow-discrete,
-    display var(--dur) allow-discrete;
-}
-
-.dialog:not([open]) {
-  opacity: 0;
-  transform: translateY(6px) scale(0.98);
-  transition-timing-function: var(--ease-in);
-  transition-duration: var(--dur-fast);
+    transform var(--dur) var(--ease-out);
 }
 
 @starting-style {
   .dialog[open] {
     opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translateY(6px);
   }
 }
 
 .dialog::backdrop {
-  background: rgb(5 9 15 / 0.62);
-  transition:
-    background-color var(--dur) var(--ease-out),
-    overlay var(--dur) allow-discrete,
-    display var(--dur) allow-discrete;
-}
-
-.dialog:not([open])::backdrop {
-  background: rgb(5 9 15 / 0);
-}
-
-@starting-style {
-  .dialog[open]::backdrop {
-    background: rgb(5 9 15 / 0);
-  }
+  background: rgb(5 9 15 / 0.68);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dialog,
-  .dialog:not([open]) {
-    transform: none;
+  .dialog {
+    transition: none;
   }
-}
-
-.header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: var(--sp-4) var(--sp-5) 0;
 }
 
 .body {
   display: grid;
-  gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-5) var(--sp-5);
-  color: var(--muted);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-4);
+  padding: 22px var(--sp-5);
+}
+
+.title {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* Фокус ставит код: рамка вокруг заголовка выглядела бы полем ввода. */
+.title:focus-visible {
+  box-shadow: none;
 }
 
 .footer {
+  position: sticky;
+  bottom: 0;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-5);
+  padding: 14px var(--sp-5);
   border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.footer > :first-child:not(:last-child) {
+  margin-right: auto;
+  margin-left: -14px;
+}
+
+@media (width < 900px) {
+  .dialog {
+    width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+
+  .footer {
+    flex-wrap: wrap;
+  }
 }

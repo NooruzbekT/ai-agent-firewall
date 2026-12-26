@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol
 
 from aff.gateway.domain.entities.audit_event import (
@@ -15,14 +16,18 @@ from aff.gateway.domain.entities.audit_event import (
 from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.entities.operation import Operation
 from aff.gateway.domain.entities.token import IntentToken
+from aff.gateway.domain.services.journal_state import StoredState
 from aff.gateway.domain.value_objects.action_name import ActionName
 from aff.gateway.domain.value_objects.enums import IntentStatus, OperationStatus
 
 
 @dataclass(frozen=True, slots=True)
 class Page[T]:
+    """`damaged` — курсоры строк этой страницы, которые не удалось разобрать."""
+
     items: tuple[T, ...]
     next_cursor: str | None = None
+    damaged: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +45,8 @@ class OperationFilter:
     action: str | None = None
     updated_before: datetime | None = None  # updated_at < updated_before
     updated_after: datetime | None = None  # updated_at >= updated_after
+    reconcile_due: datetime | None = None  # Operation.reconcile_due(reconcile_due)
+    reconcile_open: bool = False  # окно автоматической сверки ещё не закрыто
     oldest_first: bool = False  # по возрастанию id; курсор тогда — id > cursor
 
 
@@ -57,6 +64,21 @@ class HumanDecision:
     decided_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class SpendingFilter:
+    """Заявки, занимающие лимит: исполненные, исполняемые, с неизвестным исходом, откатанные и
+    одобренные с живым токеном. Время — момент разрешения (решение человека или preview)."""
+
+    action: ActionName
+    since: datetime  # момент разрешения > since
+    now: datetime
+    amount_field: str | None = None
+    agent_id: str | None = None
+    group: Mapping[str, str] = field(default_factory=dict)
+    autonomous_only: bool = False  # без одобренных человеком
+    exclude: str | None = None
+
+
 class IntentRepository(Protocol):
     async def get(self, intent_id: str) -> Intent | None: ...
     async def get_for_update(self, intent_id: str) -> Intent | None: ...
@@ -66,10 +88,20 @@ class IntentRepository(Protocol):
         self, flt: IntentFilter, cursor: str | None = None, limit: int = 50
     ) -> Page[Intent]: ...
     async def count_by_status(self) -> Mapping[IntentStatus, int]: ...
-    async def count_pending(self, agent_id: str, now: datetime) -> int:
-        """Ждущие человека и отозванные агентом до решения, пока не прошёл их `expires_at`:
-        иначе цикл preview → cancel обходит лимит открытых заявок и засыпает админа
-        карточками."""
+    async def count_pending(
+        self, agent_id: str, now: datetime, withdrawn_since: datetime | None = None
+    ) -> int:
+        """Ждущие человека и отозванные агентом до решения. Отозванная занимает место до своего
+        `expires_at`, иначе цикл preview → cancel обходит лимит открытых заявок; созданные не
+        позже `withdrawn_since` не считаются."""
+        ...
+
+    async def spent(self, flt: SpendingFilter) -> Decimal:
+        """Сумма params[amount_field]; без него — число заявок."""
+        ...
+
+    async def stored_states(self, after: str | None, limit: int) -> Sequence[StoredState]:
+        """Заявки с их операциями по возрастанию id, строго после `after`."""
         ...
 
     async def human_decisions(self, since: datetime) -> Sequence[HumanDecision]: ...
@@ -82,7 +114,7 @@ class TokenRepository(Protocol):
     async def save(self, token: IntentToken) -> None: ...
 
     async def consume(self, jti: str, at: datetime) -> bool:
-        """Атомарно issued -> used; False, если гонку уже выиграл другой запрос."""
+        """Атомарно issued -> used; False — токен уже не `issued` или истёк."""
         ...
 
 
@@ -124,7 +156,21 @@ class AuditRepository(Protocol):
 
     async def hash_at(self, seq: int) -> str | None: ...
 
+    async def trail(self, intent_ids: Sequence[str]) -> Sequence[AuditEvent]:
+        """События заявок, меняющие их состояние (`REPLAYED_EVENTS`), по возрастанию seq."""
+        ...
+
+    async def missing_intents(self, limit: int) -> Sequence[str]:
+        """Заявки, создание которых есть в журнале, а строки нет."""
+        ...
+
+    async def count_by_event(self) -> Mapping[AuditEventType, int]: ...
+
 
 class KeyValueRepository(Protocol):
     async def get(self, key: str) -> str | None: ...
-    async def set(self, key: str, value: str) -> None: ...
+    async def set(self, key: str, value: str, expires_at: datetime | None = None) -> None:
+        """`expires_at` — когда запись можно удалить; `get` срок не проверяет."""
+        ...
+
+    async def purge_expired(self, now: datetime) -> int: ...

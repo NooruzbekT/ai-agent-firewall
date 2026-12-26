@@ -32,7 +32,7 @@ async def _agent_error(_: Request, exc: AgentError) -> JSONResponse:
 
 
 async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-    # Без эха значений: в задаче LLM может оказаться что угодно.
+    # Без самих значений: в тексте задачи могут быть личные данные.
     errors = [
         {"field": ".".join(str(p) for p in e.get("loc", ())), "message": str(e.get("msg", ""))}
         for e in exc.errors()[:MAX_FIELD_ERRORS]

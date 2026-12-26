@@ -30,7 +30,7 @@ class ApiKeyHeaderAuth(httpx2.Auth):
 
 
 class HmacGatewaySignature(httpx2.Auth):
-    """Необязательная привязка к шлюзу в духе mTLS для моков; ядро на неё не полагается."""
+    """Необязательная подпись запросов к мокам; ядро на неё не полагается."""
 
     requires_request_body = True
 

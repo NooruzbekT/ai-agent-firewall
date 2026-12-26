@@ -1,32 +1,50 @@
+.layout {
+  display: grid;
+  gap: var(--sp-4);
+}
+
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.link {
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  gap: var(--sp-2);
 }
 
 .time {
   color: var(--muted);
+  font-size: var(--fs-s);
   white-space: nowrap;
 }
 
-.compensation {
+.title {
+  font-weight: 600;
+}
+
+.detail {
   color: var(--muted);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-s);
 }
 
-.compensationError {
-  color: #fca5a5;
-  font-size: var(--fs-xs);
-}
-
-.actions {
+.rollback {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+
+.error {
+  color: var(--deny-ink);
+}
+
+.link {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+@media (width < 900px) {
+  .action {
+    min-width: 200px;
+  }
 }

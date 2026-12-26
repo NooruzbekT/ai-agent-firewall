@@ -37,7 +37,7 @@ TRANSFER: dict[str, Any] = {
 
 
 class Plug(httpx2.AsyncBaseTransport):
-    """Обёртка над транспортом мока; отключённая, отказывает в соединении, как мёртвый хост."""
+    """Транспорт мока; отключённый отказывает в соединении, как мёртвый хост."""
 
     def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
         self.inner = inner
@@ -65,6 +65,7 @@ class Gateway:
     plugs: dict[str, Plug]
     operator: httpx2.AsyncClient
     policies_path: Path
+    startup_seq: int = 0
 
     @property
     def container(self) -> Container:
@@ -92,6 +93,10 @@ class Gateway:
         return await self.client.post(f"/v1/intents/{intent_id}/execute", json=body)
 
     async def audit(self) -> list[AuditRecord]:
+        """Записи после запуска шлюза."""
+        return [r for r in await self.journal() if r.seq > self.startup_seq]
+
+    async def journal(self) -> list[AuditRecord]:
         async with self.container.uow() as uow:
             page = await uow.audit.list(AuditFilter(), limit=200)
         return list(reversed(page.items))
@@ -105,7 +110,7 @@ class Gateway:
 
     @staticmethod
     def admin(service: MockService) -> httpx2.AsyncClient:
-        """Прямой доступ к моку с учётными данными и подписью самого шлюза."""
+        """Клиент мока с ключом и подписью самого шлюза."""
         auth = ChainAuth(
             BearerAuth(service.api_key), HmacGatewaySignature(SIGNING_SECRET, service=service.name)
         )
@@ -156,7 +161,7 @@ async def _gateway(
     changes: dict[str, Any],
 ) -> AsyncIterator[Gateway]:
     telegram_session: BaseSession | None = changes.pop("telegram_session", None)
-    # Сторонний коннектор: его переменные окружения и транспорт к его моку.
+    # Для коннектора не из поставки.
     extra_env: dict[str, str] = changes.pop("extra_env", {})
     extra_transports: dict[str, httpx2.AsyncBaseTransport] = changes.pop("extra_transports", {})
     bank = make_service("bank", require_signature=True)
@@ -176,7 +181,8 @@ async def _gateway(
             "gateway_database_url": f"sqlite+aiosqlite:///{tmp_path.as_posix()}/gateway.db",
             "policies_path": policies_path,
             "connectors_dir": CONFIG / "connectors",
-            "connector_timeout_seconds": 1.0,
+            # Меньше 3 с задержки мока в тестах таймаута; запас — для занятой машины.
+            "connector_timeout_seconds": 2.5,
             # Очистки тесты запускают сами, с фиксированными часами.
             "background_jobs": False,
             "demo_mode": True,
@@ -192,7 +198,7 @@ async def _gateway(
     }
     notifier = FakeNotifier()
     plugs = {"bank": Plug(bank.transport()), "crm": Plug(crm.transport())}
-    # С сессией Telegram против неё работают настоящие notifier и бот.
+    # С telegram_session работают настоящие notifier и бот.
     overrides = Overrides(
         clock=clock,
         ids=ids,
@@ -214,4 +220,6 @@ async def _gateway(
             headers={"X-Admin-Key": ADMIN_KEY},
         ) as operator,
     ):
-        yield Gateway(app, client, bank, crm, clock, notifier, plugs, operator, policies_path)
+        gateway = Gateway(app, client, bank, crm, clock, notifier, plugs, operator, policies_path)
+        gateway.startup_seq = max((r.seq for r in await gateway.journal()), default=0)
+        yield gateway

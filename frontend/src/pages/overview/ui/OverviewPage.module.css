@@ -1,0 +1,40 @@
+.grid,
+.systems {
+  display: grid;
+  align-items: start;
+  gap: var(--sp-4);
+}
+
+.grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.systems {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+}
+
+@media (width >= 1400px) {
+  .grid {
+    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  }
+
+  .flow {
+    grid-column: 1 / -1;
+  }
+
+  .systems {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (width >= 1700px) {
+  .grid {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+}
+
+@media (width < 900px) {
+  .systems {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

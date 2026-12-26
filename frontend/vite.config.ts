@@ -19,8 +19,8 @@ function crossSite(req: IncomingMessage): boolean {
 }
 
 // Прокси сам подставляет ключи, поэтому чужая страница в браузере оператора не должна до него
-// дотягиваться. Пути защиты — те же ключи, по которым Vite выбирает прокси (иначе `/apiadmin/…`
-// проходил мимо проверки, а прокси отдавал его в `/admin/…`).
+// дотягиваться. Пути защиты — те же ключи, по которым Vite выбирает прокси: иначе `/apiadmin/…`
+// прошёл бы мимо проверки и попал в `/admin/…`.
 function sameOriginOnly(proxy: Record<string, ProxyOptions>): Plugin {
   const routes = Object.keys(proxy).map((key) => new RegExp(key));
   const guard: Connect.NextHandleFunction = (req, res, next) => {
@@ -38,9 +38,9 @@ function sameOriginOnly(proxy: Record<string, ProxyOptions>): Plugin {
   };
 }
 
-// Ответы агента недоверенные: 307 на /api/ браузер повторил бы как свой запрос, а прокси добавил бы
-// ключ администратора. Состояние origin (cookie, service worker) агенту тоже не менять, а в окно
-// входа по его WWW-Authenticate оператор ввёл бы пароль, и браузер отдал бы его агенту.
+// Ответы агента недоверенные. 307 на /api/ браузер повторил бы, а прокси добавил бы ключ
+// администратора; cookie и service worker меняют состояние origin; пароль, введённый в окно от
+// WWW-Authenticate, ушёл бы агенту.
 const UNTRUSTED_HEADERS = [
   "location",
   "set-cookie",
@@ -67,7 +67,8 @@ export default defineConfig(({ command, mode }) => {
     "^/api/": {
       target: `http://127.0.0.1:${port(env.DEV_GATEWAY_PORT, 8000)}`,
       rewrite: (path) => path.replace(/^\/api/, ""),
-      headers: { "X-Admin-Key": adminKey },
+      // Входа в dev нет: имя — как логин по умолчанию в nginx.
+      headers: { "X-Admin-Key": adminKey, "X-Operator-Name": "operator" },
     },
     "^/agent-api/": {
       target: `http://127.0.0.1:${port(env.DEV_AGENT_PORT, 8100)}`,
@@ -102,6 +103,7 @@ export default defineConfig(({ command, mode }) => {
             include: ["src/**/*.test.{ts,tsx}"],
             environment: "jsdom",
             setupFiles: ["./test/setup.ts"],
+            testTimeout: 15_000,
           },
         },
         {

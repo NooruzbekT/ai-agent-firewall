@@ -70,6 +70,8 @@ server {
         proxy_pass http://aff_gateway/;
         proxy_set_header Authorization "";
         proxy_set_header X-Admin-Key "${ADMIN_API_KEY}";
+        # Кто решил — по проверенному паролю; присланный клиентом заголовок отбрасывается.
+        proxy_set_header X-Operator-Name $remote_user;
     }
 
     location ~ ^/agent-api/(docs|redoc|openapi\.json) {
@@ -92,7 +94,7 @@ server {
         proxy_hide_header Set-Cookie;
         proxy_hide_header Clear-Site-Data;
         proxy_hide_header Service-Worker-Allowed;
-        # Первый nosniff главнее, а свой nginx дописывает последним.
+        # Браузер берёт первое значение, а nginx дописал бы своё вторым.
         proxy_hide_header X-Content-Type-Options;
         # На 401 и без WWW-Authenticate браузер забывает пароль всего origin.
         proxy_intercept_errors on;

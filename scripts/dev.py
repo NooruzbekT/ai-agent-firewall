@@ -8,13 +8,17 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import importlib.util
+import io
+import itertools
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -27,10 +31,12 @@ from aff.agent.bootstrap.settings import DEFAULT_BYPASS_TARGETS, AgentSettings
 from aff.agent.domain.limits import DEFAULT_RUN_TIMEOUT_SECONDS
 from aff.gateway.bootstrap.settings import MIN_SECRET, GatewaySettings, parse_agent_keys
 from aff.mocks.common.settings import load_settings
+from aff.shared.ids import OPERATOR_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 ENV_FILE = ROOT / ".env"
+ENV_EXAMPLE = ROOT / ".env.example"
 FRONTEND = ROOT / "frontend"
 EGRESS = Path(__file__).with_name("egress_proxy.py")
 VITE = FRONTEND / "node_modules" / "vite" / "bin" / "vite.js"
@@ -78,8 +84,7 @@ PORT_VARS = {
     "agent": "DEV_AGENT_PORT",
     "web": "DEV_WEB_PORT",
 }
-# Агенту — только его ключи (шлюза и оператора) и его настройки: весь `.env` (--env-file)
-# положил бы в его окружение ключи целевых систем.
+# Весь `.env` (--env-file) передал бы агенту ключи целевых систем и администратора.
 AGENT_VARS = (
     "AGENT_API_KEY",
     "AGENT_OPERATOR_KEY",
@@ -95,8 +100,8 @@ AGENT_VARS = (
     "BYPASS_TARGETS",
     "LOG_LEVEL",
 )
-# Из окружения оболочки — только системное: секрет, заданный в оболочке, а не в `.env`, иначе
-# тоже дошёл бы до агента. SYSTEMROOT нужен сокетам Python на Windows.
+# Остальное из оболочки агент не получает: там могут быть секреты. SYSTEMROOT нужен сокетам Python
+# на Windows.
 OS_VARS = frozenset(
     {
         "PATH",
@@ -154,8 +159,13 @@ TAINT_TTL_DEFAULT = float(GatewaySettings.model_fields["taint_ttl_seconds"].defa
 # кавычками, `#` или `$` Compose и scripts/ прочли бы из `.env` по-разному.
 PLAIN_VARS = ("ADMIN_API_KEY", "AGENT_OPERATOR_KEY", "OPERATOR_PASSWORD")
 PLAIN = re.compile(r"[A-Za-z0-9._~+/=-]+")
-# Вне демо: значение из .env.example короче и не пройдёт.
 MIN_OPERATOR_PASSWORD = 16
+# operator — логин OPERATOR_PASSWORD, admin — подпись запросов без имени.
+RESERVED_OPERATORS = frozenset({"operator", "admin"})
+SECRET_SUFFIXES = ("_KEY", "_KEYS", "_SECRET", "_PASSWORD", "_PASSWORDS")
+# Такие имена манифест коннектора может завести сам: сходство с известными ничего не значит.
+CONNECTOR_SUFFIXES = ("_API_KEY", "_BASE_URL")
+TYPO_SIMILARITY = 0.85
 
 
 def agent_problem(
@@ -188,16 +198,80 @@ def agent_problem(
         taint_ttl = _seconds(gateway_value("TAINT_TTL_SECONDS"), TAINT_TTL_DEFAULT)
     except ValueError:
         return "RUN_TIMEOUT_SECONDS and TAINT_TTL_SECONDS must be numbers"
-    # Метка ставится не раньше старта запуска: при таком пороге она живёт до его конца,
-    # а прочитанная инъекция остаётся в контексте модели весь запуск.
+    # Прочитанная инъекция остаётся в контексте модели весь запуск, поэтому и метка должна дожить
+    # до его конца.
     if run_timeout > taint_ttl:
         return (
             "RUN_TIMEOUT_SECONDS must not exceed TAINT_TTL_SECONDS: a run would outlive its taint"
         )
-    # Иначе проба обхода стучится на старые порты: пустой порт засчитывается как «заблокировано».
+    # Со старыми адресами проба обхода прошла бы впустую: закрытый порт считается блокировкой.
     if stand.mocks_moved() and (dotenv.get("BYPASS_TARGETS") or "").strip():
         return "remove BYPASS_TARGETS from .env when DEV_*_MOCK_PORT is set: dev.py sets it"
     return None
+
+
+def secret_values(env: Mapping[str, str | None], name: str) -> set[str]:
+    raw = (env.get(name) or "").strip()
+    if name == "OPERATOR_PASSWORDS":
+        values = {entry.partition(":")[2] for entry in raw.split(",")}
+    else:
+        values = set(parse_agent_keys(raw)) if name == "AGENT_API_KEYS" else {raw}
+    return values - {""}
+
+
+def example_secrets(env: Mapping[str, str | None]) -> list[str]:
+    """Имена секретов с общеизвестным значением: любым из секретов `.env.example`."""
+    # Через read_text: без файла dotenv_values молча вернул бы пустой набор.
+    example = dotenv_values(stream=io.StringIO(ENV_EXAMPLE.read_text(encoding="utf-8")))
+    names = [name for name in example if name.endswith(SECRET_SUFFIXES)]
+    published = {example[name] for name in names if example[name]}
+    return [name for name in names if secret_values(env, name) & published]
+
+
+def shared_secrets(env: Mapping[str, str | None]) -> list[str]:
+    """Пары секретов с одинаковым значением: утечка одного раскрыла бы и другой."""
+    # AGENT_API_KEY — всегда один из AGENT_API_KEYS.
+    names = sorted(n for n in env if n.endswith(SECRET_SUFFIXES) and n != "AGENT_API_KEY")
+    values = {name: secret_values(env, name) for name in names}
+    return [f"{a} = {b}" for a, b in itertools.combinations(names, 2) if values[a] & values[b]]
+
+
+def misspelled(env: Mapping[str, str]) -> list[str]:
+    """Неизвестные имена, похожие на известные: опечатку в `.env` иначе никто не заметит."""
+    known = {
+        *re.findall(r"^(?:# )?([A-Z_]+)=", ENV_EXAMPLE.read_text(encoding="utf-8"), re.MULTILINE),
+        *(name.upper() for name in (*GatewaySettings.model_fields, *AgentSettings.model_fields)),
+    }
+    found = []
+    for name in sorted(env.keys() - known):
+        if name.endswith(CONNECTOR_SUFFIXES):
+            continue
+        if similar := difflib.get_close_matches(name, known, n=1, cutoff=TYPO_SIMILARITY):
+            found.append(f"{name} (did you mean {similar[0]}?)")
+    return found
+
+
+def operator_passwords(raw: str) -> dict[str, str]:
+    """Тот же разбор — в 05-operator-password.sh."""
+    passwords: dict[str, str] = {}
+    for number, entry in enumerate(raw.split(",") if raw else (), start=1):
+        name, _, password = entry.partition(":")
+        if not OPERATOR_NAME.fullmatch(name) or not PLAIN.fullmatch(password):
+            # Без самой записи: в ней пароль.
+            raise ValueError(
+                f"malformed OPERATOR_PASSWORDS entry #{number}: expected name:password"
+            )
+        if name in RESERVED_OPERATORS or name in passwords:
+            raise ValueError(f"OPERATOR_PASSWORDS entry #{number}: name is reserved or repeated")
+        passwords[name] = password
+    return passwords
+
+
+def example_warning(names: list[str]) -> str:
+    return (
+        f"values published in .env.example: {', '.join(names)}; fine for a local demo only: "
+        "with ADMIN_API_KEY a compromised agent approves its own intents"
+    )
 
 
 def _seconds(raw: str | None, default: float) -> float:
@@ -226,8 +300,8 @@ def web_command(node: str | None) -> list[str] | None:
 
 
 def web_env(dotenv: dict[str, str | None], base: dict[str, str], stand: Ports) -> dict[str, str]:
-    # Ключи прокси Vite читает сам из корневого `.env`, но оболочка у него главнее. Агент видит
-    # ключ оператора только из `.env` (`agent_env`): ключ оболочки дал бы прокси чужой ключ и 401.
+    # Vite берёт ключи из корневого `.env`, но оболочка у него главнее, а агент читает ключ
+    # оператора только из `.env`: с ключом из оболочки прокси получал бы 401.
     env = {k: v for k, v in base.items() if k != "AGENT_OPERATOR_KEY"}
     if (operator_key := dotenv.get("AGENT_OPERATOR_KEY")) is not None:
         env["AGENT_OPERATOR_KEY"] = operator_key
@@ -283,6 +357,8 @@ def run() -> int:
     if problem is not None:
         print(f"  agent      skipped: {problem}")
     else:
+        if names := example_secrets({**dotenv, **shell}):
+            print(f"  warning    {example_warning(names)}", file=sys.stderr)
         processes.append(
             _start(
                 "agent",
@@ -335,8 +411,8 @@ def container_problem(env: dict[str, str]) -> str | None:
     if problem is not None:
         return problem
     try:
-        gateway = GatewaySettings()
-        AgentSettings()
+        gateway = GatewaySettings()  # type: ignore[call-arg]
+        AgentSettings()  # type: ignore[call-arg]
     except ValidationError as exc:
         return _settings_problem(exc)
     if token := gateway.telegram_bot_token.get_secret_value():
@@ -344,14 +420,34 @@ def container_problem(env: dict[str, str]) -> str | None:
             validate_token(token)
         except TokenValidationError:
             return "TELEGRAM_BOT_TOKEN is malformed: copy it from @BotFather or leave it empty"
+    # Порт 0 Docker заменил бы случайным, а nginx пускает только Host с WEB_PORT.
+    web_port = env.get("WEB_PORT", "")
+    if web_port and not (web_port.isdecimal() and 1 <= int(web_port) <= MAX_PORT):
+        return f"WEB_PORT must be a port number 1..{MAX_PORT}"
     for name in PLAIN_VARS:
         if not PLAIN.fullmatch(env.get(name, "")):
             return f"{name} must be set and contain only letters, digits and ._~+/=-"
+    try:
+        named = operator_passwords(env.get("OPERATOR_PASSWORDS", ""))
+    except ValueError as exc:
+        return str(exc)
+    # С общим паролем один оператор решал бы под именем другого.
+    if len({env["OPERATOR_PASSWORD"], *named.values()}) <= len(named):
+        return "OPERATOR_PASSWORD and the passwords in OPERATOR_PASSWORDS must differ"
     if not gateway.demo_mode:
+        if names := example_secrets(env):
+            return f"DEMO_MODE=false needs own values, not .env.example ones: {', '.join(names)}"
         if len(env["OPERATOR_PASSWORD"]) < MIN_OPERATOR_PASSWORD:
             return f"DEMO_MODE=false needs OPERATOR_PASSWORD of {MIN_OPERATOR_PASSWORD}+ characters"
-        if len(env["AGENT_OPERATOR_KEY"]) < MIN_SECRET:
-            return f"DEMO_MODE=false needs AGENT_OPERATOR_KEY of {MIN_SECRET}+ characters"
+        if any(len(password) < MIN_OPERATOR_PASSWORD for password in named.values()):
+            return (
+                f"DEMO_MODE=false needs OPERATOR_PASSWORDS of {MIN_OPERATOR_PASSWORD}+ characters"
+            )
+        for name in ("AGENT_OPERATOR_KEY", "BANK_API_KEY", "CRM_API_KEY"):
+            if len(env.get(name, "")) < MIN_SECRET:
+                return f"DEMO_MODE=false needs {name} of {MIN_SECRET}+ characters"
+        if pairs := shared_secrets(env):
+            return f"DEMO_MODE=false needs different secrets, now equal: {', '.join(pairs)}"
     try:
         # Моки читают настройки при запросе, а не при старте: без проверки стенд был бы «здоров».
         for prefix in ("BANK", "CRM"):
@@ -364,20 +460,32 @@ def container_problem(env: dict[str, str]) -> str | None:
 
 def check() -> int:
     """Сервис config-check в Compose: проверяет окружение процесса, а не файл `.env`."""
-    problem = container_problem(dict(os.environ))
+    env = dict(os.environ)
+    problem = container_problem(env)
     if problem is not None:
         print(f"config-check: {problem}", file=sys.stderr)
         return 1
+    warnings = [f"unknown variable {name}" for name in misspelled(env)]
+    if names := example_secrets(env):
+        warnings.append(example_warning(names))
+    if pairs := shared_secrets(env):
+        warnings.append(f"secrets with the same value: {', '.join(pairs)}")
+    for warning in warnings:
+        print(f"config-check: warning: {warning}", file=sys.stderr)
     print("config-check: ok")
     return 0
 
 
 def reset() -> int:
-    """Удаляет локальные файлы SQLite: история шлюза и состояние моков начинаются с нуля."""
+    """Удаляет `backend/data`: базы шлюза и моков, якоря журнала."""
     if not DATA.exists():
         print("Nothing to reset")
         return 0
     try:
+        # Занятый файл Windows не переименует, как и не удалит: отказ до первого удаления.
+        for path in DATA.rglob("*"):
+            if path.is_file():
+                path.rename(path)
         shutil.rmtree(DATA)
     except OSError as exc:
         print(f"Cannot delete {DATA} (is the stack still running?): {exc}", file=sys.stderr)

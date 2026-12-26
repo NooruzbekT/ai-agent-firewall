@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from aff.gateway.bootstrap.container import Container, Overrides
 from aff.gateway.bootstrap.settings import GatewaySettings
 from aff.gateway.presentation.http.errors import install_error_handlers
+from aff.gateway.presentation.http.metrics import RequestDurationMiddleware, RequestDurations
 from aff.gateway.presentation.http.middleware import BodyLimitMiddleware, RequestIdMiddleware
 from aff.gateway.presentation.http.routers import admin, agent_v1, health
 
@@ -47,7 +48,9 @@ def create_app(
     )
     app.state.container = container
     install_error_handlers(app)
+    app.state.request_durations = RequestDurations()
     app.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)
+    app.add_middleware(RequestDurationMiddleware, durations=app.state.request_durations)
     app.add_middleware(RequestIdMiddleware)
     mount_routes(app)
     return app

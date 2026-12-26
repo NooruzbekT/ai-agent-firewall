@@ -1,30 +1,29 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { auditKeys } from "@/entities/audit-event";
-import { intentKeys, putIntent } from "@/entities/intent";
-import { summaryKeys } from "@/entities/summary";
+import { putIntent, refreshIntents } from "@/entities/intent";
 import { gateway, unwrap } from "@/shared/api";
+import { useMounted } from "@/shared/lib";
 import { toast } from "@/shared/ui";
 
 export function useRevokeIntent() {
   const client = useQueryClient();
+  const open = useMounted();
   return useMutation({
     mutationFn: (id: string) =>
       unwrap(
         gateway.POST("/admin/intents/{intent_id}/revoke", { params: { path: { intent_id: id } } }),
       ),
-    meta: { errorTitle: "Не удалось отозвать" },
-    onSuccess: async (result) => {
-      if (result.intent.status === "invalidated") {
-        toast.info("Одобрение отозвано", "Токен агента больше не действует");
+    meta: { silent: true },
+    onSuccess: ({ intent }) => {
+      if (intent.status === "invalidated") {
+        toast.info(`Разрешение по заявке ${intent.binding_code} отозвано`);
       } else {
-        toast.info("Автоповтор остановлен", "Исход можно уточнить ручной сверкой");
+        toast.info("Повторы остановлены", "Исход можно проверить вручную");
       }
-      putIntent(client, result.intent);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: intentKeys.all }),
-        client.invalidateQueries({ queryKey: summaryKeys.all }),
-        client.invalidateQueries({ queryKey: auditKeys.all }),
-      ]);
+      putIntent(client, intent);
     },
+    onError: (error) => {
+      if (!open.current) toast.error(error, "Не удалось отозвать");
+    },
+    onSettled: () => refreshIntents(client),
   });
 }

@@ -25,7 +25,6 @@ async def test_forbidden_operation_not_executed(gateway: Gateway) -> None:
     assert body["token"] is None
     assert "transfer-recipient-allowlist" in body["intent"]["decision"]["matched_rules"]
     intent_id = body["intent"]["id"]
-    # Deny политики окончательный: dry run у цели даже не запрашивался.
     assert body["intent"]["preview"]["effects"] == {"before": {}, "after": {}, "diff": []}
     assert body["intent"]["preview"]["error"] == "not_simulated:policy_deny"
     assert "shadow_executed" not in await gateway.events(intent_id)
@@ -55,10 +54,16 @@ async def test_irreversible_action_never_auto_allowed(gateway: Gateway) -> None:
 
     decision = body["intent"]["decision"]
     assert body["intent"]["status"] == "pending_approval"
-    # Сама политика разрешила бы; эскалирует манифест.
     assert decision["matched_rules"] == ["crm-export-allow", "manifest:irreversible"]
     assert decision["effect"] == "require_approval"
     assert body["token"] is None
+    (evaluated,) = [r.event for r in await gateway.audit() if r.event.event == "policy_evaluated"]
+    assert evaluated.data["policy"] == {
+        "effect": "allow",
+        "matched_rules": decision["matched_rules"][:1],
+        "reasons": decision["reasons"][:1],
+    }
+    assert evaluated.data["decision"] == decision
 
 
 async def test_overdue_approval_expires_instead(gateway: Gateway) -> None:

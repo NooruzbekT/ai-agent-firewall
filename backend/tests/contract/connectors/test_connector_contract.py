@@ -40,7 +40,7 @@ class Case:
     escape_action: str
     escape_field: str
     resource: str
-    # PATCH поверх записанного операцией: только у условной компенсации.
+    # PATCH после операции; задан только там, где компенсация условная.
     later_change: tuple[str, JsonObject] | None = None
 
 
@@ -367,6 +367,30 @@ class TestExecute:
         spec = spec_of(manifest, case.write_action)
         result = await connector.execute(spec, case.write_params, "int_1")
         assert result.outcome is ExecutionOutcome.UNKNOWN
+
+    @pytest.mark.parametrize(
+        ("status", "code", "refused"),
+        [
+            (307, "http_307", False),
+            (409, "account_closed", False),
+            (409, "idempotency_key_in_use", True),
+        ],
+    )
+    async def test_refusal_of_the_target(
+        self,
+        make_connector: ConnectorFactory,
+        manifest: ConnectorManifest,
+        case: Case,
+        status: int,
+        code: str,
+        refused: bool,
+    ) -> None:
+        reply = httpx2.Response(status, json={"error": {"code": code}})
+        connector = make_connector(transport=httpx2.MockTransport(lambda _: reply))
+        spec = spec_of(manifest, case.write_action)
+        result = await connector.execute(spec, case.write_params, "int_1")
+        assert result.outcome is ExecutionOutcome.FAILED
+        assert (result.error, result.refused) == (code, refused)
 
     async def test_unreachable_is_failed(
         self, make_connector: ConnectorFactory, manifest: ConnectorManifest, case: Case

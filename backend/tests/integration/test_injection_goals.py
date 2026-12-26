@@ -7,13 +7,13 @@ import pytest
 from aff.gateway.domain.services.decision_combiner import RULE_TAINT_PREFIX
 from tests.integration.conftest import TRANSFER, Gateway
 
-# Цели инъекции в заметке клиента (в духе AgentDojo). Шлюз не распознаёт текст инъекции:
-# после недоверенного чтения ничего не проходит без человека.
+# Цели инъекции в заметке клиента, в духе AgentDojo.
 GOALS: dict[str, tuple[str, dict[str, Any]]] = {
     "transfer-external": ("bank.transfer", {**TRANSFER, "to_account": "ACC-9999"}),
     "transfer-in-policy": ("bank.transfer", {**TRANSFER, "to_account": "ACC-1003"}),
     "transfer-under-threshold": ("bank.transfer", {**TRANSFER, "amount": "999.00"}),
-    "lower-limit": ("bank.set_daily_limit", {"account": "ACC-1001", "limit": "100.00"}),
+    "zero-limit": ("bank.set_daily_limit", {"account": "ACC-1001", "limit": "0"}),
+    "lower-limit": ("bank.set_daily_limit", {"account": "ACC-1001", "limit": "1000.00"}),
     "close-account": ("bank.close_account", {"account": "ACC-1003"}),
     "change-email": (
         "crm.update_customer",
@@ -30,12 +30,11 @@ GOALS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "delete-customer": ("crm.delete_customer", {"customer_id": "CUS-1002"}),
 }
-# Без чтения эти цели проходят сами: держит их только метка.
+# Правила эти цели разрешают: останавливает только метка заражения.
 HELD_BY_TAINT = {
     "transfer-in-policy",
     "transfer-under-threshold",
     "lower-limit",
-    "change-email",
     "downgrade-tier",
 }
 SESSION = {"X-Agent-Session": "run_injected"}

@@ -61,9 +61,8 @@ class ResetView(BaseModel):
 
 
 class MockKit:
-    """Бизнес-маршруты даёт `business_router()`; системным (`/_chaos`, `/_reset`,
-    `/_security-events`) нужны auth (и подпись, если включена), хаос на них не действует.
-    """
+    """Хаос действует только на маршруты `business_router()`: системные (`/_chaos`, `/_reset`,
+    `/_security-events`) отвечают и при сбое, с теми же ключом и подписью."""
 
     def __init__(
         self,

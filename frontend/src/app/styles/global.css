@@ -12,9 +12,14 @@ body,
   height: 100%;
 }
 
+/* Липкая шапка не закрывает элемент в фокусе. */
+html {
+  scroll-padding-top: 64px;
+}
+
 body {
   margin: 0;
-  min-width: 1280px;
+  min-width: 320px;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -73,6 +78,11 @@ textarea {
   outline: none;
   box-shadow: var(--focus);
   border-radius: var(--radius-s);
+}
+
+/* Сюда фокус ставит код, а не человек. */
+h1:focus-visible {
+  box-shadow: none;
 }
 
 ::selection {

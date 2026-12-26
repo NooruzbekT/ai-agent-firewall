@@ -23,7 +23,7 @@ class IntentDetails:
 
 
 class AdminQueries:
-    """Только чтение для дашборда; в аудит не пишется: ничего не меняет."""
+    """Чтения дашборда; в журнал не пишутся."""
 
     def __init__(self, *, uow: UnitOfWorkFactory, integrity: AuditIntegrity) -> None:
         self._uow = uow

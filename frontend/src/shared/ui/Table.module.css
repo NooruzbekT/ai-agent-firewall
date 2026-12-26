@@ -5,16 +5,13 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--fs-s);
 }
 
 .table th {
-  position: sticky;
-  top: 0;
-  padding: var(--sp-2) var(--sp-4);
-  background: var(--surface);
+  padding: 9px var(--sp-4);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
+  font-size: var(--fs-s);
   font-weight: 500;
   text-align: left;
   white-space: nowrap;
@@ -22,8 +19,8 @@
 
 .table td {
   padding: 10px var(--sp-4);
-  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
-  vertical-align: middle;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
 }
 
 .table tbody tr:last-child td {
@@ -46,6 +43,7 @@
   box-shadow: inset 2px 0 0 var(--rollback);
 }
 
-.num {
+.table .num {
   text-align: right;
+  white-space: nowrap;
 }

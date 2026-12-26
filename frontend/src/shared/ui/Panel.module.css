@@ -11,7 +11,7 @@
   justify-content: space-between;
   gap: var(--sp-3);
   min-height: 48px;
-  padding: var(--sp-3) var(--sp-4);
+  padding: 10px var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
 
@@ -24,7 +24,7 @@
 }
 
 .title {
-  font-size: var(--fs);
+  font-size: var(--fs-l);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -46,4 +46,14 @@
 
 .flush {
   padding: 0;
+}
+
+@media (width < 900px) {
+  .header {
+    flex-wrap: wrap;
+  }
+
+  .title {
+    white-space: normal;
+  }
 }

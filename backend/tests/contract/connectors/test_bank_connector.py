@@ -266,7 +266,7 @@ class TestExecute:
         result = await connector.execute(spec_of(manifest, "transfer"), TRANSFER, "int_1")
         assert result.outcome is ExecutionOutcome.UNKNOWN
         await admin.post("/_chaos", json={"mode": "none"})
-        # Upstream запрос обработал: сверка с тем же ключом видит перевод.
+        # Перевод прошёл до таймаута; повтор с тем же ключом вернёт его результат.
         assert (await admin.get("/accounts/ACC-1001")).json()["balance"] == "49750.00"
         retried = await connector.execute(spec_of(manifest, "transfer"), TRANSFER, "int_1")
         assert retried.outcome is ExecutionOutcome.SUCCEEDED

@@ -19,7 +19,6 @@ export function Toaster() {
           <div className={styles.text}>
             <span className={styles.title}>{item.title}</span>
             {item.detail && <span className={styles.detail}>{item.detail}</span>}
-            {item.code && <span className={styles.code}>{item.code}</span>}
           </div>
           <Button
             variant="ghost"

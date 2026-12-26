@@ -1,22 +1,40 @@
 .form {
   display: grid;
-  gap: var(--sp-3);
+  gap: 14px;
+  padding: var(--sp-4);
+}
+
+.presetsTitle {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: var(--fs-s);
 }
 
 .presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.footer {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-3);
-}
-
-.warning {
-  color: #fde7b5;
+.presets button {
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
   font-size: var(--fs-s);
+  text-decoration: underline;
+  text-decoration-color: var(--control);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.presets button:hover {
+  text-decoration-color: currentColor;
+}
+
+.reason {
+  color: var(--approval-ink);
 }

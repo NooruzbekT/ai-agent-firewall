@@ -1,3 +1,5 @@
+import { visibleLine, visibleText } from "./text";
+
 const money = new Intl.NumberFormat("ru-RU", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -14,32 +16,62 @@ const time = new Intl.DateTimeFormat("ru-RU", {
   minute: "2-digit",
   second: "2-digit",
 });
+const hourMinute = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" });
 const integer = new Intl.NumberFormat("ru-RU");
-const percent = new Intl.NumberFormat("ru-RU", { style: "percent", maximumFractionDigits: 0 });
 
+const DECIMAL = /^-?\d+(\.\d{1,2})?$/;
+
+function isDecimal(value: unknown): value is `${number}` {
+  return typeof value === "string" && DECIMAL.test(value);
+}
+
+/** Строку форматирует сам Intl, без Number(): суммы длиннее 15 цифр не округляются. */
 export function formatMoney(value: unknown): string {
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) ? money.format(n) : typeof value === "string" ? value : "—";
+  if (typeof value === "number" && Number.isFinite(value)) return money.format(value);
+  if (isDecimal(value)) return money.format(value);
+  return typeof value === "string" && value ? visibleLine(value) : "—";
+}
+
+/** Порог из правила: целое — без копеек. */
+export function formatAmount(value: unknown): string {
+  const n = typeof value === "number" ? value : isDecimal(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(n) ? integer.format(n) : formatMoney(value);
 }
 
 export function formatInt(value: number): string {
   return integer.format(value);
 }
 
-export function formatPercent(value: number): string {
-  return percent.format(value);
+type Moment = string | number | null | undefined;
+
+function formatDate(at: Moment, format: Intl.DateTimeFormat): string {
+  if (!at) return "—";
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? visibleLine(String(at)) : format.format(d);
 }
 
-export function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : dateTime.format(d);
+export function formatDateTime(at: Moment): string {
+  return formatDate(at, dateTime);
 }
 
-export function formatTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : time.format(d);
+export function formatTime(at: Moment): string {
+  return formatDate(at, time);
+}
+
+/** Сегодняшнее — без даты. */
+export function formatMoment(at: string): string {
+  const today = new Date(at).toDateString() === new Date().toDateString();
+  return today ? formatTime(at) : formatDateTime(at);
+}
+
+export function formatHourMinute(at: Moment): string {
+  return formatDate(at, hourMinute);
+}
+
+/** «25 декабря». */
+export function formatDay(at: Moment): string {
+  return formatDate(at, day);
 }
 
 export function formatDuration(ms: number): string {
@@ -61,7 +93,7 @@ export function shortId(id: string, size = 6): string {
 
 export function formatValue(value: unknown): string {
   if (value === null || value === undefined) return "—";
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return visibleText(value);
   if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return JSON.stringify(value);
+  return visibleText(JSON.stringify(value));
 }

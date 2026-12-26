@@ -1,3 +1,6 @@
+import { visibleLine } from "@/shared/lib";
+import { errorText, systemCause } from "./error-text";
+
 export type ErrorDetails = Record<string, unknown>;
 
 export class ApiError extends Error {
@@ -22,30 +25,20 @@ export class ApiError extends Error {
   }
 }
 
-const LABELS: Record<string, string> = {
-  network_error: "Нет связи с сервером",
-  service_unavailable: "Сервис не отвечает",
-  unauthorized: "Нет доступа: проверьте ключи в .env",
-  forbidden: "Запрос отклонён",
-  validation_error: "Неверные данные запроса",
-  invalid_state: "Действие недоступно в текущем состоянии",
-  irreversible: "Операция необратима",
-  state_changed: "Данные в целевой системе уже изменились",
-  connector_unavailable: "Целевая система недоступна",
-  upstream_error: "Целевая система вернула ошибку",
-  policy_changed: "Политика изменилась после решения",
-  demo_mode_disabled: "Демо-управление выключено",
-  intent_not_found: "Заявка не найдена",
-  operation_not_found: "Операция не найдена",
-  run_not_found: "Запуск не найден",
-  unknown_scenario: "Сценарий не найден",
-  too_many_runs: "Слишком много одновременных запусков",
-  llm_not_configured: "LLM не настроена: задайте LLM_* в .env",
-};
-
 export function errorTitle(error: unknown): string {
-  if (error instanceof ApiError) return LABELS[error.code] ?? error.message;
-  return "Неожиданная ошибка";
+  if (!(error instanceof ApiError)) return "Неожиданная ошибка";
+  return errorText(error.code, error.details) ?? `Код ошибки: ${visibleLine(error.code)}`;
+}
+
+/** Код целевой системы точнее общего «Система ответила ошибкой». */
+export function errorReason(error: unknown): string {
+  const code = error instanceof ApiError ? error.details.error : null;
+  return typeof code === "string" ? systemCause(code) : errorTitle(error);
+}
+
+/** Ответа нет: шлюз мог всё исполнить, а ответ потеряться. */
+export function isUnanswered(error: unknown): boolean {
+  return error instanceof ApiError && ["network_error", "service_unavailable"].includes(error.code);
 }
 
 interface ErrorBody {

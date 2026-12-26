@@ -6,19 +6,27 @@ from datetime import timedelta
 
 import pytest
 
-from aff.gateway.domain.entities.intent import INTENT_TRANSITIONS, Intent
+from aff.gateway.domain.entities.intent import Intent
 from aff.gateway.domain.errors import (
     ApprovalPendingError,
     IntentDeniedError,
     InvalidStateError,
 )
 from aff.gateway.domain.value_objects.decision import Effect
+from aff.gateway.domain.value_objects.enums import ClosedReason
 from aff.gateway.domain.value_objects.enums import IntentStatus as S
 from aff.gateway.domain.value_objects.fingerprint import ParamsFingerprint
 from tests.fakes.system import FixedClock
 from tests.unit.domain.helpers import TRANSFER, TRANSFER_PARAMS, IntentFactory
 
-TERMINAL = {S.DENIED, S.REJECTED, S.EXPIRED, S.INVALIDATED, S.CANCELLED, S.FAILED, S.ROLLED_BACK}
+TRANSITIONS: dict[S, set[S]] = {
+    S.PENDING_APPROVAL: {S.APPROVED, S.REJECTED, S.EXPIRED, S.INVALIDATED, S.CANCELLED},
+    S.APPROVED: {S.EXECUTING, S.INVALIDATED, S.EXPIRED, S.CANCELLED},
+    S.EXECUTING: {S.EXECUTED, S.FAILED, S.UNKNOWN},
+    S.UNKNOWN: {S.EXECUTED, S.FAILED},
+    S.FAILED: {S.EXECUTED},
+    S.EXECUTED: {S.ROLLED_BACK},
+}
 
 type Move = Callable[[Intent, FixedClock], None]
 
@@ -26,7 +34,7 @@ MOVES: dict[S, Move] = {
     S.APPROVED: lambda i, c: i.approve("admin", c.now()),
     S.REJECTED: lambda i, c: i.reject("admin", c.now()),
     S.EXPIRED: lambda i, c: i.expire(c.now()),
-    S.INVALIDATED: lambda i, c: i.invalidate(c.now()),
+    S.INVALIDATED: lambda i, c: i.invalidate(c.now(), ClosedReason.POLICY_CHANGED),
     S.CANCELLED: lambda i, c: i.cancel(c.now()),
     S.EXECUTING: lambda i, c: i.start_execution(c.now()),
     S.EXECUTED: lambda i, c: i.mark_executed(c.now()),
@@ -35,10 +43,8 @@ MOVES: dict[S, Move] = {
     S.ROLLED_BACK: lambda i, c: i.mark_rolled_back(c.now()),
 }
 
-ALLOWED = [(src, dst) for src, dsts in INTENT_TRANSITIONS.items() for dst in sorted(dsts)]
-FORBIDDEN = [
-    (src, dst) for src in S for dst in MOVES if dst not in INTENT_TRANSITIONS.get(src, frozenset())
-]
+ALLOWED = [(src, dst) for src, dsts in TRANSITIONS.items() for dst in sorted(dsts)]
+FORBIDDEN = [(src, dst) for src in S for dst in MOVES if dst not in TRANSITIONS.get(src, set())]
 
 
 @pytest.mark.parametrize(
@@ -55,10 +61,6 @@ def test_create_sets_status_from_effect(
     intent = make_intent(effect)
     assert intent.status is status
     assert intent.params_hash == ParamsFingerprint.of(TRANSFER, TRANSFER_PARAMS)
-
-
-def test_transition_table_matches_spec() -> None:
-    assert set(S) - set(INTENT_TRANSITIONS) == TERMINAL
 
 
 @pytest.mark.parametrize(("src", "dst"), ALLOWED, ids=lambda s: str(s))
@@ -84,11 +86,6 @@ def test_forbidden_transition(
     assert exc_info.value.details == {"intent_id": intent.id, "from": src, "to": dst}
 
 
-@pytest.mark.parametrize("status", sorted(TERMINAL))
-def test_terminal_statuses(make_intent: IntentFactory, status: S) -> None:
-    assert make_intent(status=status).is_terminal
-
-
 def test_approve_records_who_and_when(make_intent: IntentFactory, clock: FixedClock) -> None:
     intent = make_intent(Effect.REQUIRE_APPROVAL)
     clock.advance(30)
@@ -103,7 +100,7 @@ def test_double_approve_rejected(make_intent: IntentFactory, clock: FixedClock) 
         intent.approve("admin", clock.now())
 
 
-def test_assert_executable_only_when_approved(make_intent: IntentFactory) -> None:
+def test_approved_is_executable(make_intent: IntentFactory) -> None:
     make_intent(Effect.ALLOW).assert_executable()
 
 
@@ -117,6 +114,10 @@ def test_assert_executable_only_when_approved(make_intent: IntentFactory) -> Non
         (S.INVALIDATED, InvalidStateError),
         (S.EXECUTING, InvalidStateError),
         (S.EXECUTED, InvalidStateError),
+        (S.FAILED, InvalidStateError),
+        (S.UNKNOWN, InvalidStateError),
+        (S.CANCELLED, InvalidStateError),
+        (S.ROLLED_BACK, InvalidStateError),
     ],
 )
 def test_assert_executable_errors(

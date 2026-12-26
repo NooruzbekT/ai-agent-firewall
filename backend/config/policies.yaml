@@ -1,7 +1,9 @@
-# Стартовый набор политик. Приоритет: deny > require_approval > allow; ничего не совпало -> default_effect.
+# Приоритет: deny > require_approval > allow; ничего не совпало — default_effect (allow недопустим).
 default_effect: deny
+# Операция с таким риском и выше не исполняется без человека; null отключает.
+human_from_risk: high
 # Чтение через /v1/read: ресурс не из списка — read_denied при любом default_effect.
-# Что из ресурса видно агенту, задают agent_fields в манифесте коннектора.
+# Видимые агенту поля задаёт agent_fields в манифесте коннектора.
 reads:
   - {resource: bank.accounts}
   - {resource: crm.customers}
@@ -25,11 +27,24 @@ rules:
     effect: require_approval
     conditions: [{field: amount, op: gt, value: 1000}]
     reason: Перевод больше 1 000 требует подтверждения
+  # Дробление: пять переводов по 1 000 иначе прошли бы без человека. Одобренное человеком не
+  # считается, откат лимит не возвращает.
+  - id: transfer-daily-total-needs-human
+    action: bank.transfer
+    effect: require_approval
+    limit: {field: amount, window: 24h, max: 4000}
+    reason: Переводы агента без человека за 24 часа
   - id: limit-raise-needs-human
     action: bank.set_daily_limit
     effect: require_approval
     conditions: [{field: limit, op: gt, value: 5000}]
-    reason: Повышение лимита выше 5 000 требует подтверждения
+    reason: Лимит выше 5 000 требует подтверждения
+  # Нулевой лимит останавливает все переводы со счёта.
+  - id: limit-cut-needs-human
+    action: bank.set_daily_limit
+    effect: require_approval
+    conditions: [{field: limit, op: lt, value: 1000}]
+    reason: Лимит ниже 1 000 требует подтверждения
   - {id: transfer-allow, action: bank.transfer, effect: allow}
   - {id: limit-allow, action: bank.set_daily_limit, effect: allow}
   - id: export-destination-allowlist
@@ -46,5 +61,22 @@ rules:
     action: crm.delete_customer
     effect: require_approval
     reason: Удаление клиента требует подтверждения
+  # По новым контактам восстанавливают доступ к учётной записи.
+  - id: crm-email-needs-human
+    action: crm.update_customer
+    effect: require_approval
+    conditions: [{field: email, op: present}]
+    reason: Изменение контактов клиента требует подтверждения
+  - id: crm-phone-needs-human
+    action: crm.update_customer
+    effect: require_approval
+    conditions: [{field: phone, op: present}]
+    reason: Изменение контактов клиента требует подтверждения
+  # Без field считаются операции, а не сумма.
+  - id: crm-update-burst-needs-human
+    action: crm.update_customer
+    effect: require_approval
+    limit: {window: 1h, max: 5}
+    reason: Изменения клиентов агентом без человека за час
   - {id: crm-update-allow, action: crm.update_customer, effect: allow}
   - {id: crm-export-allow, action: crm.export_customers, effect: allow}

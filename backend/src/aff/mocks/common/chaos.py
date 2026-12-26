@@ -39,12 +39,8 @@ def is_compensation(request: Request) -> bool:
 
 
 def apply_chaos(mode: ChaosMode, request: Request, settings: MockSettings) -> None:
-    """Сбои прерывают запрос до обработчика; задержки отдаёт `ChaosRoute` после него.
-
-    Поэтому `timeout` всё равно обрабатывает запрос, даже если клиент перестал ждать, как
-    реальный перегруженный API, в том числе под in-process ASGI-транспортом, где дедлайн
-    клиента отменяет само приложение.
-    """
+    """Сбой прерывает запрос до обработчика, а задержка идёт после него, в `ChaosRoute`: при
+    `timeout` операция исполнена, хотя клиент ответа не дождался."""
     if mode is ChaosMode.ERROR_500:
         raise MockError(500, "chaos_error", "Injected failure")
     if mode is ChaosMode.FAIL_COMPENSATION and is_compensation(request):

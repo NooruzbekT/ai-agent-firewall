@@ -1,29 +1,33 @@
+import { lookup, systemWords } from "@/shared/lib";
 import type { ChaosMode, Reversibility, Simulation } from "./types";
 
 const CHAOS: Record<ChaosMode, string> = {
   none: "Без сбоев",
-  error_500: "Ответ 500",
-  timeout: "Таймаут",
-  slow: "Медленные ответы",
-  fail_compensation: "Сбой отката",
+  error_500: "Отвечает ошибкой",
+  timeout: "Не отвечает",
+  slow: "Отвечает медленно",
+  fail_compensation: "Не даёт откатить",
 };
 
 export const CHAOS_MODES = Object.keys(CHAOS) as ChaosMode[];
 
-export function chaosLabel(mode: ChaosMode): string {
-  return CHAOS[mode];
+export function chaosLabel(mode: string): string {
+  return lookup(CHAOS, mode) ?? mode;
 }
 
-const SIMULATION: Record<Simulation, string> = {
-  native: "Dry-run целевой системы",
-  snapshot: "Снимок и расчёт",
-  none: "Без симуляции",
+const SIMULATION: Record<Exclude<Simulation, "native">, string> = {
+  snapshot: "Шлюз считает по снимку данных",
+  none: "Заранее не проверить",
 };
 
-export function simulationLabel(value: Simulation): string {
-  return SIMULATION[value];
+export function simulationLabel(value: string, connector: string): string {
+  if (value === "native") {
+    const system = systemWords(connector);
+    return `${system.name} считает ${system.itself}, ничего не меняя`;
+  }
+  return lookup(SIMULATION, value) ?? value;
 }
 
 export function reversibilityLabel(value: Reversibility): string {
-  return value === "compensatable" ? "Откатываемое" : "Необратимое";
+  return value === "compensatable" ? "Можно откатить" : "Откатить нельзя";
 }

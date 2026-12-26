@@ -4,16 +4,12 @@ import asyncio
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from aff.gateway.application.admin.probe import probe
+from aff.gateway.application.admin.probe import read_all
 from aff.gateway.application.audit_integrity import AuditIntegrity
-from aff.gateway.domain.entities.audit_event import (
-    AuditEventType,
-    ChainHead,
-    ChainVerification,
-)
-from aff.gateway.domain.ports.connector import ConnectorRegistry, ResourceReader
+from aff.gateway.domain.entities.audit_event import AuditEventType, ChainVerification
+from aff.gateway.domain.ports.connector import ConnectorRegistry
 from aff.gateway.domain.ports.repositories import AuditFilter, HumanDecision
 from aff.gateway.domain.ports.system import Clock
 from aff.gateway.domain.ports.uow import UnitOfWorkFactory
@@ -34,8 +30,7 @@ APPROVAL_STATS_WINDOW = timedelta(hours=24)
 
 @dataclass(frozen=True, slots=True)
 class ApprovalStats:
-    """Усталость от одобрений (AWS Agentic AI Lens, AGENTSEC07): почти 100% одобрений
-    и решения за секунды."""
+    """Признак усталости от одобрений: почти 100% одобрений и решения за секунды."""
 
     decided: int = 0
     approved: int = 0
@@ -68,12 +63,12 @@ class Summary:
     resources: tuple[ResourceSnapshot, ...]
     bypass_attempts: int = 0
     approvals: ApprovalStats = ApprovalStats()
+    audit_verified_at: datetime | None = None
 
 
 class GetSummary:
-    """Дашборд опрашивает это раз в несколько секунд, поэтому цепочка аудита проверяется
-    инкрементально от последней проверенной этим процессом записи; полная перепроверка —
-    `/admin/audit/verify`.
+    """Дашборд опрашивает это раз в несколько секунд, поэтому журнал проверяется только с
+    последней проверенной записи; полная проверка — в фоне и в `/admin/audit/verify`.
     """
 
     def __init__(
@@ -88,7 +83,6 @@ class GetSummary:
         self._registry = registry
         self._integrity = integrity
         self._clock = clock
-        self._checkpoint: ChainHead | None = None
 
     async def __call__(self) -> Summary:
         async with self._uow(read_only=True) as uow:
@@ -99,37 +93,21 @@ class GetSummary:
             intents = await uow.intents.count_by_status()
             operations = await uow.operations.count_by_status()
             decisions = await uow.intents.human_decisions(self._clock.now() - APPROVAL_STATS_WINDOW)
-        audit = await self._integrity.verify(after=self._checkpoint)
-        self._advance(audit)
-        # Целевые системы читаются вне транзакции.
-        resources = await asyncio.gather(
-            *(
-                self._read(reader, connector, name)
-                for connector, reader in self._readers()
-                for name in (r.name for r in reader.resources())
-            )
+        audit = await self._integrity.status()
+        connectors = self._registry.all()
+        read = await asyncio.gather(*(read_all(c) for c in connectors))
+        resources = tuple(
+            ResourceSnapshot(connector.name, *resource)
+            for connector, found in zip(connectors, read, strict=True)
+            for resource in found
         )
         return Summary(
             requests,
             intents,
             operations,
             audit,
-            tuple(resources),
+            resources,
             bypass_attempts=bypass,
             approvals=ApprovalStats.of(decisions),
+            audit_verified_at=self._integrity.verified_at,
         )
-
-    def _advance(self, audit: ChainVerification) -> None:
-        head, current = audit.head, self._checkpoint
-        if audit.valid and head is not None and (current is None or head.seq > current.seq):
-            self._checkpoint = head
-
-    def _readers(self) -> list[tuple[str, ResourceReader]]:
-        return [(c.name, c) for c in self._registry.all() if isinstance(c, ResourceReader)]
-
-    @staticmethod
-    async def _read(reader: ResourceReader, connector: str, name: str) -> ResourceSnapshot:
-        data, error = await probe(
-            reader.read_resource(name), "resource", connector=connector, resource=name
-        )
-        return ResourceSnapshot(connector, name, data, error)

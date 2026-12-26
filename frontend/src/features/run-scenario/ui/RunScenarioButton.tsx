@@ -4,7 +4,13 @@ import { useStartRun } from "@/entities/agent-run";
 import { routes } from "@/shared/config";
 import { Button } from "@/shared/ui";
 
-export function RunScenarioButton({ name, disabled }: { name: string; disabled?: boolean }) {
+interface Props {
+  name: string;
+  title: string;
+  disabled?: boolean;
+}
+
+export function RunScenarioButton({ name, title, disabled }: Props) {
   const navigate = useNavigate();
   const start = useStartRun({
     errorTitle: "Сценарий не запущен",
@@ -13,13 +19,13 @@ export function RunScenarioButton({ name, disabled }: { name: string; disabled?:
   return (
     <Button
       size="small"
-      icon={<Play size={13} />}
+      iconOnly
+      icon={<Play size={13} aria-hidden />}
       loading={start.isPending}
       disabled={disabled}
-      aria-label={`Запустить сценарий ${name}`}
+      aria-label={`Запустить: ${title}`}
+      title="Запустить"
       onClick={() => start.mutate({ mode: "scenario", name, hardened: false })}
-    >
-      Запустить
-    </Button>
+    />
   );
 }

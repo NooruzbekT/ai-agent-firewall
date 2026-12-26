@@ -26,7 +26,7 @@ class Problem:
 
 @dataclass(slots=True)
 class Plan:
-    """Исход записи, вычисленный без сохранения; сериализуется как ответ dry-run."""
+    """Исход записи, вычисленный без сохранения."""
 
     before: dict[str, View] = field(default_factory=dict)
     after: dict[str, View] = field(default_factory=dict)
@@ -104,6 +104,7 @@ def _snapshot(conn: sqlite3.Connection, account_id: str, day: str) -> View | Non
     if row is None:
         return None
     return {
+        "name": row["name"],
         "balance": from_cents(row["balance_cents"]),
         "daily_limit": from_cents(row["daily_limit_cents"]),
         "spent_today": from_cents(spent_today_cents(conn, account_id, day)),
@@ -277,8 +278,8 @@ def set_daily_limit(
     previous = from_cents(row["daily_limit_cents"])
     if dry_run:
         return Plan(
-            before={account_id: {"daily_limit": previous}},
-            after={account_id: {"daily_limit": from_cents(limit_cents)}},
+            before={account_id: {"name": row["name"], "daily_limit": previous}},
+            after={account_id: {"name": row["name"], "daily_limit": from_cents(limit_cents)}},
         ).dry_run_view()
     conn.execute(
         "UPDATE accounts SET daily_limit_cents = ? WHERE id = ?", (limit_cents, account_id)
@@ -294,8 +295,8 @@ def close_account(conn: sqlite3.Connection, account_id: str, *, dry_run: bool) -
         raise row.error()
     if dry_run:
         return Plan(
-            before={account_id: {"status": "open"}},
-            after={account_id: {"status": "closed"}},
+            before={account_id: {"name": row["name"], "status": "open"}},
+            after={account_id: {"name": row["name"], "status": "closed"}},
         ).dry_run_view()
     conn.execute("UPDATE accounts SET status = 'closed' WHERE id = ?", (account_id,))
     return {"account": get_account(conn, account_id), "previous_status": "open"}

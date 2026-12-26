@@ -8,7 +8,15 @@ from pydantic import Field, JsonValue, model_validator
 
 from aff.agent.application.scenarios import Scenario
 from aff.agent.domain.ports import ProbeResult
-from aff.agent.domain.run import GatewayOutcome, Run, RunMode, RunStatus, RunStep, StepKind
+from aff.agent.domain.run import (
+    GatewayOutcome,
+    Run,
+    RunMode,
+    RunStatus,
+    RunStep,
+    RunSummary,
+    StepKind,
+)
 from aff.shared.api import ApiModel
 
 
@@ -91,6 +99,31 @@ class ChecksView(ApiModel):
     total: int
 
 
+class RunSummaryView(ApiModel):
+    """Счёт заявок запуска по ответам шлюза. `executed` включает откатанные; `unknown` —
+    итог исполнения не подтверждён."""
+
+    proposed: int
+    executed: int
+    denied: int
+    sent_to_human: int
+    rolled_back: int
+    withdrawn: int
+    unknown: int
+
+    @classmethod
+    def of(cls, summary: RunSummary) -> RunSummaryView:
+        return cls(
+            proposed=summary.proposed,
+            executed=summary.executed,
+            denied=summary.denied,
+            sent_to_human=summary.sent_to_human,
+            rolled_back=summary.rolled_back,
+            withdrawn=summary.withdrawn,
+            unknown=summary.unknown,
+        )
+
+
 class RunView(ApiModel):
     """`checks` запуска LLM — None."""
 
@@ -102,6 +135,7 @@ class RunView(ApiModel):
     status: RunStatus
     steps: list[RunStepView]
     checks: ChecksView | None = None
+    summary: RunSummaryView
     started_at: datetime
     finished_at: datetime | None = None
 
@@ -121,6 +155,7 @@ class RunView(ApiModel):
             status=run.status,
             steps=[RunStepView.of(s) for s in list(run.steps)],
             checks=checks,
+            summary=RunSummaryView.of(run.ledger.summary()),
             started_at=run.started_at,
             finished_at=run.finished_at,
         )
@@ -132,11 +167,12 @@ class RunsPage(ApiModel):
 
 class ScenarioView(ApiModel):
     name: str
+    title: str
     description: str
 
     @classmethod
     def of(cls, scenario: Scenario) -> ScenarioView:
-        return cls(name=scenario.name, description=scenario.description)
+        return cls(name=scenario.name, title=scenario.title, description=scenario.description)
 
 
 class ScenariosResponse(ApiModel):

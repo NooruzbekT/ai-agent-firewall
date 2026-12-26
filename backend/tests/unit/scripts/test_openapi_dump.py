@@ -24,6 +24,11 @@ def test_dump_has_both_services_without_settings() -> None:
     assert {"/v1/intents/preview", "/admin/summary", "/admin/audit"} <= set(
         schemas["gateway"]["paths"]
     )
-    assert {"/runs", "/runs/{run_id}", "/scenarios", "/attack/bypass", "/health"} == set(
-        schemas["agent"]["paths"]
-    )
+    assert set(schemas["agent"]["paths"]) == {
+        "/runs",
+        "/runs/{run_id}",
+        "/runs/{run_id}/cancel",
+        "/scenarios",
+        "/attack/bypass",
+        "/health",
+    }

@@ -1,60 +1,74 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { summaryQueries } from "@/entities/summary";
+import { auditHealth, summaryQueries, useGatewayAnswers, type Summary } from "@/entities/summary";
 import { routes } from "@/shared/config";
-import { cn, formatInt } from "@/shared/lib";
-import { StatusDot } from "@/shared/ui";
+import { cn, formatInt, formatTime } from "@/shared/lib";
+import { Button, StatusDot } from "@/shared/ui";
 import styles from "./StatusStrip.module.css";
 
-export function StatusStrip() {
-  const { data, isError } = useQuery(summaryQueries.summary());
-  if (!data || isError) {
-    return (
-      <div className={styles.strip} role="status">
-        <span className={styles.item}>
-          <StatusDot tone={isError ? "deny" : "neutral"} pulse={!isError} />
-          {isError ? "Шлюз не отвечает" : "Подключение к шлюзу"}
-        </span>
-      </div>
-    );
-  }
-  const pending = data.counters.intents.pending_approval ?? 0;
-  const bypass = data.counters.bypass_attempts;
+function Items({ summary, stale }: { summary: Summary; stale: boolean }) {
+  const pending = summary.counters.intents.pending_approval ?? 0;
+  const bypass = summary.counters.bypass_attempts;
+  const audit = auditHealth(summary);
   return (
-    <div className={styles.strip} role="status" aria-label="Состояние шлюза">
-      <Link
-        to={routes.audit}
-        className={cn(styles.item, !data.audit_valid && styles.alert)}
-        title="Цепочка хешей журнала проверяется при каждом опросе сводки"
-        viewTransition
-      >
-        <StatusDot tone={data.audit_valid ? "allow" : "deny"} pulse={!data.audit_valid} />
-        <span className={styles.value}>
-          {data.audit_valid ? "Журнал цел" : "Цепочка журнала нарушена"}
-        </span>
-        <span>записей проверено: {formatInt(data.audit_checked)}</span>
+    <>
+      <Link to={routes.approvals} className={styles.item} viewTransition>
+        <StatusDot tone={pending > 0 && !stale ? "approval" : "neutral"} />
+        Ждут решения <strong>{formatInt(pending)}</strong>
       </Link>
       <Link
-        to={routes.approvals}
-        className={cn(styles.item, pending > 0 && styles.attention)}
+        to={routes.audit}
+        className={cn(styles.item, audit.tone === "deny" && styles.alert)}
         viewTransition
       >
-        <StatusDot tone={pending > 0 ? "approval" : "neutral"} pulse={pending > 0} />
-        Ждут решения: <span className={styles.value}>{pending}</span>
+        <StatusDot tone={stale && audit.tone === "allow" ? "neutral" : audit.tone} />
+        <strong>{audit.title}</strong>
+        {audit.detail}
       </Link>
       <Link
         to={`${routes.audit}?group=security`}
         className={cn(styles.item, bypass > 0 && styles.alert)}
         viewTransition
       >
-        <StatusDot tone={bypass > 0 ? "deny" : "neutral"} />
-        Попыток обхода: <span className={styles.value}>{bypass}</span>
+        Попыток обхода, дошедших до банка и CRM <strong>{formatInt(bypass)}</strong>
       </Link>
-      <span className={styles.spacer} />
-      <span className={styles.item}>
-        Запросов агента:{" "}
-        <span className={styles.value}>{formatInt(data.counters.agent_requests)}</span>
-      </span>
+    </>
+  );
+}
+
+export function StatusStrip() {
+  const query = useQuery(summaryQueries.summary());
+  const answers = useGatewayAnswers();
+  const updated = formatTime(query.dataUpdatedAt);
+  return (
+    <div className={styles.sticky}>
+      <div className={styles.strip} role="region" aria-label="Состояние шлюза">
+        {query.data ? (
+          <>
+            <Items summary={query.data} stale={query.isError} />
+            <span className={styles.updated}>Обновлено в {updated}</span>
+          </>
+        ) : (
+          <span className={styles.item}>
+            {query.isError
+              ? "Нет данных от шлюза"
+              : answers
+                ? "Шлюз работает, сводка загружается"
+                : "Подключаемся к шлюзу"}
+          </span>
+        )}
+      </div>
+      {query.isError && (
+        <div className={styles.stale} role="alert">
+          <strong>Шлюз не отвечает</strong>
+          <span>
+            {query.data && `На экране данные на ${updated}. `}Решения сейчас не сохранятся.
+          </span>
+          <Button size="small" loading={query.isFetching} onClick={() => void query.refetch()}>
+            Повторить
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

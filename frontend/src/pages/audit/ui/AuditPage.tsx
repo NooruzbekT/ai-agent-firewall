@@ -1,20 +1,28 @@
 import { AuditTimeline } from "@/widgets/audit-timeline";
 import { AuditFilterBar, useAuditFilter } from "@/features/filter-audit";
-import { VerifyAuditChainButton } from "@/features/verify-audit-chain";
+import { AuditCheck, AuditProblem, useAuditCheck } from "@/features/verify-audit-chain";
 import { Page, PageHeader, Stack } from "@/shared/ui";
 
 export function AuditPage() {
-  const { query } = useAuditFilter();
+  const { query, update } = useAuditFilter();
+  const check = useAuditCheck();
+  const filtered = Object.keys(query).length > 0;
   return (
     <Page>
       <PageHeader
         title="Журнал"
-        description="Каждая запись связана с предыдущей HMAC-хешем: правка или удаление записи ломает цепочку."
-        actions={<VerifyAuditChainButton />}
+        description="Каждая запись скреплена с предыдущей. Если строку исправят или удалят, проверка это покажет."
+        actions={<AuditCheck check={check} />}
       />
       <Stack>
+        <AuditProblem check={check} />
         <AuditFilterBar />
-        <AuditTimeline filter={query} />
+        <AuditTimeline
+          filter={query}
+          onResetFilter={
+            filtered ? () => update({ groups: [], events: [], agent: "", intent: "" }) : undefined
+          }
+        />
       </Stack>
     </Page>
   );

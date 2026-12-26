@@ -12,19 +12,13 @@
   width: 100%;
   padding: 7px 10px;
   background: var(--bg);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control);
   border-radius: var(--radius);
   transition: border-color var(--dur-fast) var(--ease-out);
 }
 
 .control:hover {
-  border-color: #46597a;
-}
-
-.control:focus-visible {
-  border-color: #9fb4d4;
-  box-shadow: none;
-  outline: none;
+  border-color: var(--muted);
 }
 
 textarea.control {
@@ -34,7 +28,7 @@ textarea.control {
 }
 
 select.control {
-  height: 32px;
+  height: 36px;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -42,7 +36,7 @@ select.control {
 .check {
   display: inline-flex;
   align-items: flex-start;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   cursor: pointer;
 }
 
@@ -51,10 +45,10 @@ select.control {
   flex: none;
   display: grid;
   place-content: center;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  border: 1px solid var(--line-strong);
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  border: 1px solid var(--control);
   border-radius: 3px;
   background: var(--bg);
   cursor: pointer;
@@ -65,10 +59,10 @@ select.control {
 
 .check input::after {
   content: "";
-  width: 9px;
-  height: 5px;
-  border-left: 2px solid #0d141e;
-  border-bottom: 2px solid #0d141e;
+  width: 11px;
+  height: 6px;
+  border-left: 2px solid var(--on-text);
+  border-bottom: 2px solid var(--on-text);
   transform: translateY(-1px) rotate(-45deg) scale(0);
   transition: transform var(--dur-fast) var(--ease-out);
 }
@@ -93,13 +87,14 @@ select.control {
 }
 
 .chip {
-  height: 26px;
+  height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   font-size: var(--fs-xs);
+  font-weight: 500;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
@@ -113,6 +108,6 @@ select.control {
 
 .chip[aria-pressed="true"] {
   background: var(--raised);
-  border-color: #6b7f9e;
+  border-color: var(--control);
   color: var(--text);
 }

@@ -1,0 +1,33 @@
+.parties {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  min-width: 0;
+}
+
+.arrow {
+  flex: none;
+  color: var(--muted);
+}
+
+.party {
+  min-width: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.name {
+  display: block;
+  font-weight: 600;
+}
+
+.id {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.idOnly {
+  font-family: var(--font-mono);
+}

@@ -24,6 +24,7 @@ class ErrorCode(StrEnum):
     TOKEN_REVOKED = "token_revoked"
     PARAMS_MISMATCH = "params_mismatch"
     POLICY_CHANGED = "policy_changed"
+    PREVIEW_CHANGED = "preview_changed"
     INVALID_STATE = "invalid_state"
     IRREVERSIBLE = "irreversible"
     STATE_CHANGED = "state_changed"
@@ -31,6 +32,9 @@ class ErrorCode(StrEnum):
     UPSTREAM_ERROR = "upstream_error"
     DEMO_MODE_DISABLED = "demo_mode_disabled"
     TOO_MANY_PENDING = "too_many_pending"
+    RATE_LIMITED = "rate_limited"
+    STORAGE_BUSY = "storage_busy"
+    RECORD_DAMAGED = "record_damaged"
 
 
 MAX_FIELD_ERRORS = 20
@@ -59,6 +63,18 @@ class DomainError(Exception):
         self.message = message or self.default_message
         self.details: dict[str, object] = dict(details or {})
         super().__init__(self.message)
+
+
+class StorageBusyError(DomainError):
+    code = ErrorCode.STORAGE_BUSY
+    default_message = "Storage is busy, retry later"
+
+
+class RecordDamagedError(DomainError):
+    """Строку правили в обход шлюза; о ней сообщает проверка журнала."""
+
+    code = ErrorCode.RECORD_DAMAGED
+    default_message = "Stored record is damaged"
 
 
 class UnauthorizedError(DomainError):
@@ -98,7 +114,16 @@ class IntentDeniedError(DomainError):
 
 class TooManyPendingError(DomainError):
     code = ErrorCode.TOO_MANY_PENDING
-    default_message = "Too many intents are waiting for human approval"
+    default_message = "Too many intents were opened in a row; slots free up as they expire"
+
+
+class RateLimitedError(DomainError):
+    code = ErrorCode.RATE_LIMITED
+    default_message = "Too many requests: retry later"
+
+    def __init__(self, *, retry_after: int) -> None:
+        super().__init__(details={"retry_after_seconds": retry_after})
+        self.retry_after = retry_after
 
 
 class ApprovalPendingError(DomainError):
@@ -144,6 +169,13 @@ class ParamsMismatchError(DomainError):
 class PolicyChangedError(DomainError):
     code = ErrorCode.POLICY_CHANGED
     default_message = "The current policy no longer allows this intent"
+
+
+class PreviewChangedError(DomainError):
+    """Заявка остаётся `pending_approval`: человек смотрит новый предпросмотр и решает снова."""
+
+    code = ErrorCode.PREVIEW_CHANGED
+    default_message = "The preview has changed since it was shown; review it and decide again"
 
 
 class InvalidStateError(DomainError):

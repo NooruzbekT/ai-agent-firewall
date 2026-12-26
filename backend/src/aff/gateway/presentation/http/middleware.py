@@ -7,6 +7,7 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from aff.shared.ids import IdPrefix, new_id
+from aff.shared.logging import log_context
 
 REQUEST_ID_HEADER = "X-Request-Id"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -18,7 +19,8 @@ def request_id_of(scope: Scope) -> str | None:
 
 
 class RequestIdMiddleware:
-    """Берёт корректный клиентский X-Request-Id, иначе выдаёт `req_<ulid>`."""
+    """Берёт корректный клиентский X-Request-Id, иначе выдаёт `req_<ulid>`; он же — во всех
+    строках лога запроса."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -38,7 +40,8 @@ class RequestIdMiddleware:
                 MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
             await send(message)
 
-        await self.app(scope, receive, send_with_id)
+        with log_context(request_id=request_id):
+            await self.app(scope, receive, send_with_id)
 
 
 class BodyLimitMiddleware:

@@ -186,9 +186,10 @@ async def stored_status(gateway: Gateway, intent_id: str) -> str:
     return status
 
 
-async def freeze(gateway: Gateway, action: str) -> None:
+async def freeze(gateway: Gateway, action: str, extra: str = "") -> None:
     raw = gateway.policies_path.read_text(encoding="utf-8")
-    rule = f"rules:\n  - {{id: freeze, action: {action}, effect: deny}}\n"
+    scope = f", {extra}" if extra else ""
+    rule = f"rules:\n  - {{id: freeze, action: {action}, effect: deny{scope}}}\n"
     gateway.policies_path.write_text(raw.replace("rules:\n", rule), encoding="utf-8")
     assert (await gateway.operator.post("/admin/policies/reload")).status_code == 200
 
@@ -236,7 +237,7 @@ async def test_unreadable_state_blocks_conditional_rollback(gateway: Gateway) ->
     await gateway.chaos(gateway.bank, "none")
     assert (response.status_code, error_code(response)) == (502, "upstream_error")
     assert "state_unverified" in response.json()["error"]["message"]
-    assert await daily_limit(gateway) == "100.00"
+    assert await daily_limit(gateway) == "1000.00"
     assert await stored_status(gateway, operation["intent_id"]) == "rollback_failed"
 
 
@@ -281,7 +282,7 @@ async def daily_limit(gateway: Gateway) -> str:
 
 
 async def lowered_limit(gateway: Gateway) -> dict[str, Any]:
-    params = {"account": "ACC-1001", "limit": "100.00"}
+    params = {"account": "ACC-1001", "limit": "1000.00"}
     preview = await gateway.preview("bank.set_daily_limit", params)
     body = preview.json()
     assert body["intent"]["status"] == "approved", preview.text
@@ -361,6 +362,34 @@ async def test_unknown_operation_cannot_be_rolled_back(gateway: Gateway) -> None
     }
 
 
+async def test_only_an_operator_undoes_what_a_human_approved(gateway: Gateway) -> None:
+    params = {**TRANSFER, "amount": "2000.00"}
+    initial = await balances(gateway)
+    operation = await executed_after_approval(gateway, "bank.transfer", params)
+    executed = await balances(gateway)
+
+    refused = await rollback(gateway, operation["id"])
+
+    assert (refused.status_code, error_code(refused)) == (403, "intent_denied")
+    details = refused.json()["error"]["details"]
+    assert details == {"operation_id": operation["id"], "rules": ["approval:human"]}
+    refusals = [r.event for r in await gateway.audit() if r.event.data.get("rules")]
+    assert [(e.event, e.data["rules"]) for e in refusals] == [("agent_request", ["approval:human"])]
+    assert await balances(gateway) == executed
+    by_operator = await gateway.operator.post(f"/admin/operations/{operation['id']}/rollback")
+    assert by_operator.status_code == 200, by_operator.text
+    assert await balances(gateway) == initial
+
+
+async def test_exhausted_limit_does_not_block_the_rollback(gateway: Gateway) -> None:
+    operation = await executed_transfer(gateway)
+    for _ in range(3):
+        await approved_transfer(gateway, amount="1000.00")
+    await approved_transfer(gateway, amount="750.00")
+
+    assert (await rollback(gateway, operation["id"])).status_code == 200
+
+
 async def test_admin_rollback_of_missing_operation(gateway: Gateway) -> None:
     response = await gateway.operator.post("/admin/operations/op_missing/rollback")
 
@@ -412,7 +441,7 @@ async def test_agent_cannot_restore_limit_that_now_needs_approval(gateway: Gatew
     details = response.json()["error"]["details"]
     assert details["effect"] == "require_approval"
     assert details["rules"] == ["limit-raise-needs-human"]
-    assert await daily_limit(gateway) == "100.00"
+    assert await daily_limit(gateway) == "1000.00"
     assert await stored_status(gateway, operation["intent_id"]) == "executed"
 
     by_operator = await gateway.operator.post(f"/admin/operations/{operation['id']}/rollback")

@@ -9,6 +9,7 @@ from aff.shared.jsontypes import JsonObject
 
 GATEWAY_ACTOR = "gateway"
 ADMIN_ACTOR = "web:admin"
+UNKNOWN_ACTOR = "unknown"
 
 
 class AuditWriter:
@@ -52,7 +53,7 @@ class AuditWriter:
         data: JsonObject | None = None,
         intent_id: str | None = None,
     ) -> AuditRecord:
-        """Аудируется каждый вызов агента, включая отклонённые."""
+        """Пишется на каждый вызов агента, и отклонённый тоже; отказы по частоте — сводкой."""
         return await self.write(
             uow,
             AuditEventType.AGENT_REQUEST,

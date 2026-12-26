@@ -83,7 +83,7 @@ async def test_truncated_tail_is_detected(env: Env) -> None:
 
 
 async def test_tail_regrown_after_truncation_is_detected(env: Env) -> None:
-    """Удалённые записи нельзя «заменить» новыми с теми же seq: их хеши другие."""
+    """Новые записи занимают те же seq, но их хеши другие."""
     await env.append(5)
     await env.integrity.anchor()
     del env.uow.store.audit[3:]

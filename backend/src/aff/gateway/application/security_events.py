@@ -46,7 +46,7 @@ class SyncSecurityEvents:
     """Переносит журналы отклонённых обращений целевых систем в аудит шлюза.
 
     Пачка и курсор пишутся одной транзакцией: падение между ними не даёт ни дублей, ни
-    пропусков. Сводка в Telegram — не на каждое событие, а не чаще раза в `alert_every`.
+    пропусков. Сводка в Telegram уходит не чаще раза в `alert_every`.
     """
 
     def __init__(
@@ -133,7 +133,7 @@ class SyncSecurityEvents:
             await tx.kv.set(PENDING_KEY, "{}")
             await tx.kv.set(SENT_KEY, now.isoformat())
             await tx.commit()
-        # Сброс до отправки: при сбое Telegram теряется сводка, но не события — они в журнале.
+        # Сброс до отправки: сводку дальше хранит уведомитель, а события — журнал.
         await notify_safely(self._notifier.notify_bypass(counts), "bypass")
 
 

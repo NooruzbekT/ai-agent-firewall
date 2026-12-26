@@ -1,0 +1,108 @@
+.item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 236px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.item[data-fresh="true"] {
+  animation: arrive var(--dur-slow) var(--ease-out);
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item[data-fresh="true"] {
+    animation: none;
+  }
+}
+
+.main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 18px;
+  padding: 20px var(--sp-5);
+}
+
+.aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border-left: 1px solid var(--line);
+}
+
+.label,
+.note {
+  color: var(--muted);
+}
+
+.label,
+.more {
+  font-size: var(--fs-s);
+}
+
+.note {
+  font-size: var(--fs-xs);
+}
+
+.buttons {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.more {
+  align-self: flex-start;
+}
+
+.irreversible {
+  color: var(--deny-ink);
+  font-weight: 600;
+}
+
+/* Кнопки липнут к низу окна, пока видна сама заявка. Блок, а не сетка: в сетке липкость
+   ограничена своей строкой. */
+@media (width < 900px) {
+  .item {
+    display: block;
+  }
+
+  .aside {
+    position: sticky;
+    bottom: 0;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-4);
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--line-strong);
+    border-left: none;
+    border-radius: 0 0 var(--radius-l) var(--radius-l);
+    background: var(--surface);
+  }
+
+  .main {
+    padding: var(--sp-4);
+  }
+
+  .note {
+    display: none;
+  }
+
+  .buttons {
+    grid-template-columns: 1fr 1fr;
+    order: 1;
+    width: 100%;
+  }
+
+  .more {
+    align-self: center;
+    margin-left: auto;
+  }
+}

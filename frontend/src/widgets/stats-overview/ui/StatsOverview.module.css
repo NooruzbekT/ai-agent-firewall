@@ -1,87 +1,139 @@
-.list {
+.placeholder {
+  min-height: 220px;
+}
+
+.flow {
   display: grid;
-  margin: 0;
+  grid-template-columns: minmax(200px, 0.7fr) 4px minmax(0, 1.7fr) minmax(240px, 0.9fr);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--surface);
 }
 
-.row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: 10px 0;
-  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+.asked {
+  align-self: center;
+  padding: 20px var(--sp-5);
 }
 
-.row:first-child {
-  padding-top: 0;
-}
-
-.row dt {
-  color: var(--muted);
-}
-
-.row dd {
-  margin: 0;
-  font-size: var(--fs-l);
+.total {
+  display: block;
+  font-size: 44px;
   font-weight: 600;
+  line-height: 1.05;
 }
 
-.allow dd {
-  color: #86efac;
-}
-.approval dd {
-  color: #fcd34d;
-}
-.deny dd {
-  color: #fca5a5;
-}
-.rollback dd {
-  color: #93c5fd;
+.barrier {
+  margin: 14px 0;
+  border-radius: 2px;
+  background: var(--text);
 }
 
-.section {
-  margin-top: var(--sp-4);
-  color: var(--muted);
-  font-size: var(--fs-s);
-  font-weight: 500;
+.lanes {
+  align-self: center;
+  margin: 0;
+  padding: var(--sp-3) 20px var(--sp-3) 0;
+  list-style: none;
 }
 
-.approvals {
+.lane {
   display: grid;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
-}
-
-.meter {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--bg);
-  overflow: hidden;
-}
-
-.meterFill {
-  height: 100%;
-  background: var(--allow);
-  transition: width var(--dur-slow) var(--ease-out);
-}
-
-.line {
-  display: flex;
-  justify-content: space-between;
+  grid-template-columns: 64px 44px minmax(0, 1fr);
+  align-items: center;
   gap: var(--sp-3);
-  font-size: var(--fs-s);
+  min-height: 36px;
+  color: var(--ink);
+  text-decoration: none;
 }
 
-.line span:first-child {
-  color: var(--muted);
+.path {
+  height: 3px;
+  border-radius: 0 2px 2px 0;
+  background: currentColor;
 }
 
-.fatigue {
-  margin-top: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius);
-  background: color-mix(in oklab, var(--approval) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--approval) 40%, transparent);
-  color: #fde7b5;
-  font-size: var(--fs-s);
+.wait .path {
+  background: repeating-linear-gradient(90deg, currentColor 0 7px, transparent 7px 13px);
+}
+
+.stop .path {
+  width: var(--sp-3);
+}
+
+.value {
+  font-size: 20px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.label {
+  color: var(--text);
+}
+
+a.lane .label {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+a.lane:hover .label {
+  text-decoration-color: var(--muted);
+}
+
+.allow {
+  --ink: var(--allow-ink);
+}
+
+.approval {
+  --ink: var(--approval-ink);
+}
+
+.deny {
+  --ink: var(--deny-ink);
+}
+
+.rollback {
+  --ink: var(--rollback-ink);
+}
+
+.unknown {
+  --ink: var(--unknown-ink);
+}
+
+.neutral {
+  --ink: var(--muted);
+}
+
+.zero {
+  --ink: var(--faint);
+}
+
+.zero .label {
+  color: var(--faint);
+}
+
+.people {
+  display: grid;
+  align-content: center;
+  padding: 20px var(--sp-5);
+  border-left: 1px solid var(--line);
+}
+
+@media (width < 900px) {
+  .flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .barrier {
+    height: 4px;
+    margin: 0 14px;
+  }
+
+  .lanes {
+    padding-left: 20px;
+  }
+
+  .people {
+    border-top: 1px solid var(--line);
+    border-left: none;
+  }
 }

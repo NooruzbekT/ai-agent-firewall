@@ -1,0 +1,72 @@
+.gate {
+  display: block;
+  flex: none;
+  width: 56px;
+  height: 20px;
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ask {
+  stroke: var(--faint);
+}
+
+.barrier {
+  fill: var(--text);
+}
+
+.outcome {
+  stroke: var(--c);
+}
+
+.dashed {
+  stroke-dasharray: 5 5;
+}
+
+.fresh .outcome path:not(.dashed) {
+  stroke-dasharray: 1;
+  animation: draw var(--dur) var(--ease-out) both;
+}
+
+.fresh .dashed {
+  animation: appear var(--dur) var(--ease-out) both;
+}
+
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fresh .outcome path {
+    animation: none;
+  }
+}
+
+.allow {
+  --c: var(--allow);
+}
+.wait {
+  --c: var(--approval);
+}
+.deny {
+  --c: var(--deny);
+}
+.back {
+  --c: var(--rollback);
+}
+.unknown {
+  --c: var(--unknown);
+}
+.none {
+  --c: var(--neutral);
+}

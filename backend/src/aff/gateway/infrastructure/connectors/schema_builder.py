@@ -32,6 +32,12 @@ _Str = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_STR),
     AfterValidator(visible_text),
 ]
+_Email = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"),
+    AfterValidator(visible_text),
+]
+_Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9 ()-]{5,32}$")]
 _Money = Annotated[Decimal, BeforeValidator(parse_money)]
 
 
@@ -44,6 +50,12 @@ def _one_of(choices: tuple[str, ...]) -> Any:
     return Annotated[
         _Str, AfterValidator(check), WithJsonSchema({"type": "string", "enum": list(choices)})
     ]
+
+
+def _distinct(values: list[str]) -> list[str]:
+    if len(set(values)) != len(values):
+        raise ValueError("items must be unique")
+    return values
 
 
 def _number_bounds(spec: FieldSpec) -> dict[str, int | float]:
@@ -65,6 +77,10 @@ def _annotation(spec: FieldSpec) -> Any:
     match spec.type:
         case FieldType.STR:
             base: Any = _Str
+        case FieldType.EMAIL:
+            base = _Email
+        case FieldType.PHONE:
+            base = _Phone
         case FieldType.DECIMAL:
             money = {"anyOf": [{"type": "number"}, {"type": "string"}], **_number_bounds(spec)}
             base = Annotated[_Money, bounds, WithJsonSchema(money)]
@@ -79,7 +95,11 @@ def _annotation(spec: FieldSpec) -> Any:
             base = _one_of(spec.choices)
         case FieldType.ENUM_LIST:
             item = _one_of(spec.choices)
-            base = Annotated[list[item], Field(min_length=1, max_length=MAX_LIST)]  # type: ignore[valid-type]
+            base = Annotated[
+                list[item],  # type: ignore[valid-type]
+                Field(min_length=1, max_length=MAX_LIST, json_schema_extra={"uniqueItems": True}),
+                AfterValidator(_distinct),
+            ]
     return base if spec.required else base | None
 
 

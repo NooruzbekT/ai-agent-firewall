@@ -18,6 +18,14 @@ class IntentStatus(StrEnum):
     ROLLED_BACK = "rolled_back"
 
 
+class ClosedReason(StrEnum):
+    """Почему заявка стала `invalidated`."""
+
+    PARAMS_MISMATCH = "params_mismatch"
+    POLICY_CHANGED = "policy_changed"
+    REVOKED_BY_ADMIN = "revoked_by_admin"
+
+
 class OperationStatus(StrEnum):
     EXECUTING = "executing"
     EXECUTED = "executed"
