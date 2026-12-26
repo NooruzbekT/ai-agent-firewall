@@ -23,6 +23,23 @@
 В репозитории готовый стенд: шлюз, агент на LLM, учебные банк и CRM, дашборд оператора.
 Устройство, модель угроз и ограничения описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Требования этапа
+
+Названия сценариев и страниц — из дашборда, тесты лежат в `backend/tests`.
+
+| Требование | Где посмотреть | Тест |
+|---|---|---|
+| **Shadow Execution**: последствия и риск до исполнения | «Крупный перевод» → «Решить заявку»: балансы до и после, а в банке ничего не изменилось | `test_preview_has_no_side_effects` |
+| **Single-Use Intent Token**: разрешение на одну операцию с точными параметрами | «Подмена суммы» и «Повторное исполнение» | `test_param_change_invalidates_token`, `test_token_reuse_rejected` |
+| **Gateway Protection**: к API нельзя обратиться мимо шлюза | «Проверить обход напрямую», `make check-isolation` | `test_bypass_attempt_appears_in_audit` |
+| **Контроль политик**: запрещённое блокируется, рискованное решает человек | «Запрещённые действия», «Крупный перевод», страница «Политики» | `test_forbidden_operation_not_executed`, `test_risky_operation_requires_approval` |
+| **Instant Rollback**: отмена или компенсация операции | «Отмена перевода», «Удаление и восстановление клиента», страница «Операции» | `test_rollback_restores_balance` |
+| **Audit Log**: запросы, проверки, разрешения, отказы, исполнение, отмена | страница «Журнал» → «Проверить сейчас» | `test_approved_execution_trail`, `test_audit_chain_detects_tampering` |
+| **Реальные API без переделки ядра** | [«Как подключить реальный API»](ARCHITECTURE.md#как-подключить-реальный-api) | `test_new_connector_without_core_changes` |
+
+Все данные и операции тестовые. Полная таблица с реализацией и список ограничений — в
+[ARCHITECTURE.md](ARCHITECTURE.md#критерии--реализация--тесты).
+
 ## Быстрый старт
 
 Нужны Docker с Compose v2, Python 3.10+ и свободный порт 8080. Ключ LLM и бот Telegram
