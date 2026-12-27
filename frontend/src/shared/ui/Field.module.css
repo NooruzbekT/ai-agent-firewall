@@ -33,6 +33,108 @@ select.control {
   padding-bottom: 0;
 }
 
+/* Без base-select список рисует система: ей доступны только цвета. */
+.control option {
+  background: var(--raised);
+  color: var(--text);
+}
+
+@supports (appearance: base-select) {
+  select.control,
+  select.control::picker(select) {
+    appearance: base-select;
+  }
+
+  select.control {
+    align-items: center;
+    cursor: pointer;
+  }
+
+  select.control:disabled {
+    cursor: default;
+  }
+
+  select.control::picker-icon {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: 0 3px 0 auto;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+
+  select.control:open::picker-icon {
+    transform: translateY(2px) rotate(225deg);
+  }
+
+  select.control::picker(select) {
+    margin: 6px 0;
+    padding: var(--sp-1);
+    border: none;
+    border-radius: var(--radius-l);
+    background: var(--raised);
+    color: var(--text);
+    box-shadow: var(--shadow-overlay);
+    transition:
+      opacity var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  @starting-style {
+    select.control:open::picker(select) {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  .control option {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: var(--radius-s);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .control option:checked {
+    background: var(--line);
+  }
+
+  .control option:hover,
+  .control option:focus-visible {
+    background: var(--line-strong);
+  }
+
+  /* Внешнюю рамку фокуса обрезал бы край списка. */
+  .control option:focus-visible {
+    box-shadow: inset 0 0 0 2px #9fb4d4;
+  }
+
+  .control option::checkmark {
+    content: "";
+    order: 1;
+    flex: none;
+    width: 10px;
+    height: 5px;
+    margin: 0 2px 0 auto;
+    border-left: 2px solid var(--text);
+    border-bottom: 2px solid var(--text);
+    transform: translateY(-2px) rotate(-45deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    select.control::picker-icon,
+    select.control::picker(select) {
+      transition: none;
+    }
+  }
+}
+
 .check {
   display: inline-flex;
   align-items: flex-start;
